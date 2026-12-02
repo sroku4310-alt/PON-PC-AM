@@ -7915,7 +7915,7 @@ action.onclick = async () => {
         if (switched) {
           if (source !== bgm) switchBgmPattern(bgmPatterns.indexOf(source));
           if (!revealed) revealTrack(source, i);
-          syncPlaylist(); syncTransport(); return;
+          syncPlaylist(); syncTransport(); ensureSelectionPlays(source, i, seq); return;
         }
         cancelBgmCrossfadeFor(source);
         const playing = videoSettings ? videoSettings.selectAndPlay(source, i) : playPatternTrack(source, i);
@@ -7924,6 +7924,27 @@ action.onclick = async () => {
         await playing;
         syncPlaylist();
         syncTransport();
+        ensureSelectionPlays(source, i, seq);
+  }
+  // Safety net: if the chosen video still is not playing once its switch (fade-out, silence,
+  // crossfade) has finished, start it again. Skipped as soon as a newer click arrives.
+  function ensureSelectionPlays(source, i, seq) {
+    const started = performance.now();
+    let idleSince = null, retried = false;
+    const timer = setInterval(() => {
+      if (seq !== selectionSeq || !bgmPatterns.includes(source) || !source.videos[i] || performance.now() - started > 30000) { clearInterval(timer); return; }
+      const runtime = (typeof crossfadeRuntime === 'function' ? crossfadeRuntime(source) : bgmRuntime(source));
+      const state = runtime.ready?.[i] ? runtime.players[i]?.getPlayerState?.() : -1;
+      if (state === 1 || source.muted) { clearInterval(timer); return; }
+      if (state === 3 || (typeof crossfadeIncludes === 'function' && crossfadeIncludes(source))) { idleSince = null; return; }
+      idleSince ??= performance.now();
+      // Give a running fade/silence time to hand over (the switch can still be waiting out its silence).
+      if (performance.now() - idleSince < 2500) return;
+      if (retried) { clearInterval(timer); bgmSay('選択した動画を再生できませんでした。もう一度クリックしてください。'); return; }
+      retried = true; idleSince = null;
+      const vs = window.PonVideoSettings;
+      void (vs ? vs.selectAndPlay(source, i) : playPatternTrack(source, i));
+    }, 500);
   }
   let enabled = false, placement = 'fixed', collapsed = false;
   const mode = document.createElement('select');
