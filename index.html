@@ -9099,7 +9099,7 @@ panel.innerHTML = `<div class="pad-sequence-heading"><div><span class="eyebrow">
 $('grid').after(panel);
 const dialog = document.createElement('dialog');
 dialog.id = 'padSequenceDialog'; dialog.className = 'custom-dialog'; dialog.setAttribute('aria-labelledby', 'padSequenceTitle');
-dialog.innerHTML = `<h2 id="padSequenceTitle">PADプレイリストの編集</h2><p class="hint">各PADを1回ずつ再生します。PAD個別のループ設定は適用しません。</p><fieldset><label>保存済み<select id="padSequenceEditing"></select></label><label>名前<input id="padSequenceName" type="text" maxlength="80" placeholder="例：オープニング"></label><label>再生方法<select id="padSequenceMode"><option value="sequence">連続再生：終了したら次のPADへ</option><option value="together">同時再生：すべてのPADをまとめて開始</option></select></label><label>追加するPAD<select id="padSequenceChoice"></select></label><button type="button" id="padSequenceAdd">末尾に追加</button><ol id="padSequenceTracks"></ol><div class="actions"><button type="button" id="padSequenceDelete" class="danger">削除</button><button type="button" id="padSequenceSave" class="primary">保存</button></div></fieldset><p id="padSequenceEditorStatus" role="status" aria-live="polite"></p><button type="button" id="padSequenceClose">閉じる</button>`;
+dialog.innerHTML = `<h2 id="padSequenceTitle">PADプレイリストの編集</h2><p class="hint">各PADを1回ずつ再生します。PAD個別のループ設定は適用しません。</p><fieldset><label>保存済み<select id="padSequenceEditing"></select></label><label>名前<input id="padSequenceName" type="text" maxlength="80" placeholder="例：オープニング"></label><label>再生方法<select id="padSequenceMode"><option value="sequence">連続再生：終了したら次のPADへ</option><option value="together">同時再生：すべてのPADをまとめて開始</option></select></label><label class="pad-sequence-loop" style="display:flex;align-items:center;gap:8px"><input id="padSequenceLoop" type="checkbox" style="width:auto"> プレイリスト全体をループ（最後まで再生したら最初から繰り返す）</label><label>追加するPAD<select id="padSequenceChoice"></select></label><button type="button" id="padSequenceAdd">末尾に追加</button><ol id="padSequenceTracks"></ol><div class="actions"><button type="button" id="padSequenceDelete" class="danger">削除</button><button type="button" id="padSequenceSave" class="primary">保存</button></div></fieldset><p id="padSequenceEditorStatus" role="status" aria-live="polite"></p><button type="button" id="padSequenceClose">閉じる</button>`;
 document.body.append(dialog);
 const status = text => $('padSequenceStatus').textContent = text;
 const editorStatus = text => $('padSequenceEditorStatus').textContent = text;
@@ -9147,7 +9147,12 @@ async function playPlaylist(id) {
   $('padSequenceSaved').value = id; describe();
   stopPads(); const turn = ++playback; runningPlaylist = structuredClone(p);
   $('padSequencePlay').disabled = true; status('音声を準備中…');
-  try { const done = await runner.start(runningPlaylist); if (turn === playback && done) status('再生が完了しました。'); }
+  try {
+    // Whole-playlist loop: start again from the first PAD each time the list finishes, until stopped.
+    let done, round = 1;
+    while ((done = await runner.start(runningPlaylist)) && turn === playback && runningPlaylist?.loop) status(`ループ再生中（${++round}周目）`);
+    if (turn === playback && done) status('再生が完了しました。');
+  }
   catch { if (turn === playback) status('再生できません。PADの登録、音声ファイル、出力先を確認してください。'); }
   finally { if (turn === playback) { runningPlaylist = null; $('padSequencePlay').disabled = !lists.length; } }
 };
@@ -9164,12 +9169,12 @@ function refresh(selected = $('padSequenceSaved').value) {
 }
 function describe() {
   const p = lists.find(p => p.id === $('padSequenceSaved').value);
-  $('padSequenceDescription').textContent = p ? (p.mode === 'sequence' ? '連続再生 · ' : '同時再生 · ') + p.tracks.map(label).join(p.mode === 'sequence' ? ' → ' : ' ＋ ') : '組み合わせは30件、各100 PADまで登録できます。';
+  $('padSequenceDescription').textContent = p ? (p.loop ? '全体ループ · ' : '') + (p.mode === 'sequence' ? '連続再生 · ' : '同時再生 · ') + p.tracks.map(label).join(p.mode === 'sequence' ? ' → ' : ' ＋ ') : '組み合わせは30件、各100 PADまで登録できます。';
 }
 $('padSequenceSaved').onchange = describe;
 function load(id) {
   const p = lists.find(p => p.id === id); editing = p?.id || ''; tracks = structuredClone(p?.tracks || []);
-  $('padSequenceName').value = p?.name || ''; $('padSequenceMode').value = p?.mode || 'sequence';
+  $('padSequenceName').value = p?.name || ''; $('padSequenceMode').value = p?.mode || 'sequence'; $('padSequenceLoop').checked = !!p?.loop;
   $('padSequenceDelete').disabled = !p; renderTracks();
 }
 function renderTracks() {
@@ -9213,6 +9218,7 @@ async function save(next, selected) {
 }
 $('padSequenceSave').onclick = () => {
   const p = { id: editing || crypto.randomUUID(), name: $('padSequenceName').value.trim(), mode: $('padSequenceMode').value, tracks: structuredClone(tracks) };
+  if ($('padSequenceLoop').checked) p.loop = true;
   return save(editing ? lists.map(old => old.id === editing ? p : old) : [...lists, p], p.id);
 };
 $('padSequenceDelete').onclick = () => save(lists.filter(p => p.id !== editing), '');
@@ -9442,6 +9448,7 @@ if (initialCloudId) window.PonShortcutTools.restore(initialCloudId);
       document.documentElement.classList.remove('pon-admin-session');
       if (child?.open) child.close();
       if (panel.open) panel.close();
+      window.PonMic?.isOpen?.() && window.PonMic.close();
       reset(); syncButton();
     },
     open(dialog) {
@@ -12138,6 +12145,7 @@ registerProcessor('pon-mic-pitch', PonMicPitch);`;
 </script>
 <style data-source="pad-dock-menu.css">
 #padDock .pad-dock-menu-wrap{position:relative;flex:none}
+html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
 #padDock .pad-dock-menu-button{display:grid;place-items:center;width:34px;height:30px;padding:0!important}
 #padDock .pad-dock-menu{position:absolute;top:calc(100% + 6px);left:0;z-index:20;min-width:230px;padding:6px;border:1px solid var(--border);border-radius:10px;background:var(--bg);box-shadow:0 12px 36px #0009}
 #padDock .pad-dock-menu[hidden]{display:none}
