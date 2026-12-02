@@ -1,5 +1,24 @@
 <!doctype html>
-<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="offline-prelude">(() => {
+<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 17:22:02 / 元: https://sroku4310-alt.github.io --><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="offline-prelude">(() => {
+  window.PON_OFFLINE_BUILD = "2026-12-01T08:22:02.611Z";
+  const scripts = {}, urls = new Map();
+  // Worklets and workers are requested by file name at runtime; serve the embedded copies instead.
+  const embedded = url => {
+    const path = String(url).split(/[?#]/)[0];
+    const name = Object.keys(scripts).find(file => path === file || path.endsWith('/' + file));
+    if (!name) return url;
+    if (!urls.has(name)) urls.set(name, URL.createObjectURL(new Blob([scripts[name]], { type: 'text/javascript' })));
+    return urls.get(name);
+  };
+  if (window.AudioWorklet) {
+    const addModule = AudioWorklet.prototype.addModule;
+    AudioWorklet.prototype.addModule = function (url, options) { return addModule.call(this, embedded(url), options); };
+  }
+  if (window.Worker) {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker { constructor(url, options) { super(embedded(url), options); } };
+  }
+})();</script><script data-source="offline-prelude">(() => {
   window.PON_OFFLINE_BUILD = "2026-12-01T01:16:08.783Z";
   const scripts = {"loudness-worklet.js":"\n// ITU-R BS.1770-4 K-weighting and gated programme loudness for mono/stereo.\n// Capture is explicitly limited to stereo; no surround/LFE mapping is inferred.\nconst lufs = energy => energy > 0 ? -0.691 + 10 * Math.log10(energy) : -Infinity;\nfunction filter(b, a) {\n  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;\n  return x => {\n    const y = b[0] * x + b[1] * x1 + b[2] * x2 - a[0] * y1 - a[1] * y2;\n    x2 = x1; x1 = x; y2 = y1; y1 = y;\n    return y;\n  };\n}\nfunction weighting(rate) {\n  let k = Math.tan(Math.PI * 1681.974450955533 / rate);\n  const vh = 10 ** (3.999843853973347 / 20), vb = vh ** 0.4996667741545416;\n  let q = 0.7071752369554196, d = 1 + k / q + k * k;\n  const shelf = filter([(vh + vb * k / q + k * k) / d, 2 * (k * k - vh) / d, (vh - vb * k / q + k * k) / d], [2 * (k * k - 1) / d, (1 - k / q + k * k) / d]);\n  k = Math.tan(Math.PI * 38.13547087602444 / rate);\n  q = 0.5003270373238773; d = 1 + k / q + k * k;\n  const highpass = filter([1, -2, 1], [2 * (k * k - 1) / d, (1 - k / q + k * k) / d]);\n  return x => highpass(shelf(x));\n}\nclass LoudnessMeter {\n  constructor(rate) { this.rate = rate; this.reset(); }\n  reset() {\n    this.filters = [weighting(this.rate), weighting(this.rate)];\n    this.chunkSize = Math.round(this.rate / 10);\n    this.elapsedChunks = 0;\n    this.samples = 0; this.energy = 0; this.recent = []; this.blocks = [];\n    this.absoluteSum = 0;\n    this.values = { elapsed: 0, momentary: -Infinity, shortTerm: -Infinity, integrated: -Infinity };\n  }\n  process(channels, frames = channels[0]?.length || 0) {\n    let changed = false;\n    for (let i = 0; i < frames; i++) {\n      for (let ch = 0; ch < Math.min(2, channels.length); ch++) {\n        const y = this.filters[ch](channels[ch][i] || 0);\n        this.energy += y * y;\n      }\n      if (++this.samples < this.chunkSize) continue;\n      this.recent.push(this.energy / this.samples);\n      if (this.recent.length > 30) this.recent.shift();\n      this.samples = 0; this.energy = 0;\n      const mean = n => this.recent.slice(-n).reduce((a, b) => a + b, 0) / n;\n      const m = this.recent.length >= 4 ? mean(4) : 0;\n      if (lufs(m) >= -70) { this.blocks.push(m); this.absoluteSum += m; }\n      // 400 ms blocks, 75% overlap, -70 LUFS absolute and -10 LU relative gates.\n      const threshold = Math.max(10 ** ((-70 + 0.691) / 10), this.absoluteSum / this.blocks.length / 10);\n      let sum = 0, count = 0;\n      for (const block of this.blocks) if (block >= threshold) { sum += block; count++; }\n      this.values = { elapsed: ++this.elapsedChunks * this.chunkSize / this.rate, momentary: lufs(m), shortTerm: this.recent.length >= 30 ? lufs(mean(30)) : -Infinity, integrated: lufs(count ? sum / count : 0) };\n      changed = true;\n    }\n    return changed;\n  }\n}\n\n\nclass LoudnessProcessor extends AudioWorkletProcessor {\n  constructor() {\n    super();\n    this.meter = new LoudnessMeter(sampleRate);\n    this.port.onmessage = event => { if (event.data === 'reset') { this.meter.reset(); this.port.postMessage('reset'); } };\n  }\n  process(inputs, outputs) {\n    // The connected output stays silent: captured audio must never be replayed.\n    if (this.meter.process(inputs[0] || [], outputs[0]?.[0]?.length || 128)) this.port.postMessage(this.meter.values);\n    return true;\n  }\n}\nregisterProcessor('pon-loudness', LoudnessProcessor);\n","bgm-pitch-worklet.js":"\n// Two overlapping, windowed delay heads shift pitch without changing the clock.\nclass PonPitchProcessor extends AudioWorkletProcessor {\n  static get parameterDescriptors() {\n    return [{ name: 'semitones', defaultValue: 0, minValue: -12, maxValue: 12, automationRate: 'k-rate' }];\n  }\n  constructor() {\n    super();\n    this.span = Math.round(sampleRate * 0.08);\n    this.size = this.span + 4;\n    this.buffers = [new Float32Array(this.size), new Float32Array(this.size)];\n    this.write = 0;\n    this.phase = 0;\n    this.ratio = 1;\n    this.wet = 0;\n  }\n  read(buffer, delay) {\n    const position = (this.write - delay + this.size) % this.size;\n    const index = Math.floor(position), fraction = position - index;\n    return buffer[index] * (1 - fraction) + buffer[(index + 1) % this.size] * fraction;\n  }\n  process(inputs, outputs, parameters) {\n    const input = inputs[0], output = outputs[0];\n    const key = parameters.semitones[0];\n    const target = 2 ** (key / 12);\n    for (let i = 0; i < output[0].length; i++) {\n      this.ratio += (target - this.ratio) * 0.002;\n      this.wet += ((key === 0 ? 0 : 1) - this.wet) * 0.002;\n      this.phase = (this.phase + (1 - this.ratio) / this.span + 1) % 1;\n      const second = (this.phase + 0.5) % 1;\n      const weight = Math.sin(Math.PI * this.phase) ** 2;\n      // Process left and right independently so the effect preserves the stereo image.\n      for (let channel = 0; channel < output.length; channel++) {\n        const buffer = this.buffers[channel];\n        const dry = input[channel]?.[i] ?? 0;\n        buffer[this.write] = dry;\n        const shifted = this.read(buffer, 2 + this.phase * this.span) * weight\n          + this.read(buffer, 2 + second * this.span) * (1 - weight);\n        output[channel][i] = dry * (1 - this.wet) + shifted * this.wet;\n      }\n      this.write = (this.write + 1) % this.size;\n    }\n    return true;\n  }\n}\nregisterProcessor('pon-pitch', PonPitchProcessor);\n","sw.js":"\n// Shares the single \"pon-cache\" with pon-cache.js: app files fall back to the cache when the network is slow\n// or offline, and YouTube thumbnails are reused after the first view.\nconst NAME = 'pon-cache-v1', THUMB_LIMIT = 200, NETWORK_WAIT = 4000;\nself.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', event => event.waitUntil((async () => {\n  for (const key of await caches.keys()) if (key.startsWith('pon-cache-') && key !== NAME) await caches.delete(key);\n  await self.clients.claim();\n})()));\nasync function trimThumbnails(cache) {\n  const keys = (await cache.keys()).filter(r => new URL(r.url).hostname === 'i.ytimg.com');\n  for (const old of keys.slice(0, Math.max(0, keys.length - THUMB_LIMIT))) await cache.delete(old);\n}\nasync function thumbnail(request) {\n  const cache = await caches.open(NAME), hit = await cache.match(request.url);\n  if (hit) return hit;\n  try {\n    const response = await fetch(request.url, { mode: 'cors', credentials: 'omit' });\n    if (response.ok) { await cache.put(request.url, response.clone()); trimThumbnails(cache).catch(() => {}); }\n    return response;\n  } catch { return fetch(request); }\n}\n// Network first keeps every deploy consistent; the cached copy is used when the network fails or stalls.\nasync function appFile(event) {\n  const cache = await caches.open(NAME), network = fetch(event.request);\n  event.waitUntil(network.then(response => response.ok && response.type === 'basic' ? cache.put(event.request, response.clone()) : null).catch(() => {}));\n  const timeout = new Promise(resolve => setTimeout(resolve, NETWORK_WAIT));\n  try {\n    const first = await Promise.race([network, timeout.then(() => cache.match(event.request))]);\n    return first || await network;\n  } catch {\n    return await cache.match(event.request) || (event.request.mode === 'navigate' && await cache.match('./')) || Response.error();\n  }\n}\nself.addEventListener('fetch', event => {\n  const request = event.request;\n  if (request.method !== 'GET') return;\n  const url = new URL(request.url);\n  if (url.hostname === 'i.ytimg.com') return event.respondWith(thumbnail(request));\n  if (url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/__pon-cache/') || request.headers.has('range')) return;\n  event.respondWith(appFile(event));\n});\n","pad-reverb-worker.js":"\n// Reverb impulse responses for the PAD effects panel, shared with its tests. Every type renders a\n// stereo impulse response once per AudioContext and is then played back by a ConvolverNode.\n//   hall / church / plate  – damped, decaying noise shaped by a few preset numbers.\n//   room                   – a physical model of a small room: the image-source method places the\n//                            early reflections of a 5.2 m × 4.1 m × 2.7 m room at both ears, with\n//                            per-wall absorption and a Sabine reverberation time for the diffuse tail.\n//   spring                 – a physical model of a two-spring reverb tank: each spring is a dispersive\n//                            feedback loop (stretched all-pass cascade after Välimäki, Parker & Abel),\n//                            so every echo arrives as the rising chirp that gives springs their \"boing\".\n(() => {\n  const TYPES = ['room', 'hall', 'church', 'plate', 'spring'];\n  const NAMES = { room: 'Room', hall: 'Hall', church: 'Church', plate: 'Plate', spring: 'Spring' };\n  const SECONDS = { room: 0.9, hall: 2.6, church: 5.5, plate: 1.8, spring: 2.4 };\n  const DIFFUSE = {\n    hall: { decay: 3, delay: .022, damping: .62 },\n    church: { decay: 2.2, delay: .055, damping: .8 },\n    plate: { decay: 4, delay: .004, damping: .25 }\n  };\n  const SOUND = 343;\n  // A living-room-sized space: plaster side walls, one curtained wall, carpet, and a tiled ceiling.\n  // The absorption is listed per axis as [wall at 0, wall at the far end].\n  const ROOM = {\n    size: [5.2, 4.1, 2.7], source: [1.3, 1.8, 1.2], listener: [3.6, 2.2, 1.4], ears: 0.09,\n    absorption: [[.12, .12], [.18, .30], [.45, .10]], order: 4, wallCutoff: 6000,\n    tailCutoff: [7000, 1500], mixing: 0.015, blend: 0.025\n  };\n  // Two springs of different lengths, as in a real tank, each weighted towards one channel.\n  const SPRINGS = [\n    { period: 0.041, cutoff: 4200, rt60: 2.0, mix: [0.8, 0.45] },\n    { period: 0.048, cutoff: 3700, rt60: 1.7, mix: [0.45, 0.8] }\n  ];\n  const SPRING = { sections: 100, coefficient: 0.6, highpass: 80 };\n\n  const samples = (rate, type) => Math.ceil(rate * SECONDS[type]);\n  const lowpassCoefficient = (rate, cutoff) => Math.exp(-2 * Math.PI * cutoff / rate);\n  function onePole(data, coefficient) {\n    let state = 0;\n    for (let i = 0; i < data.length; i++) { state = coefficient * state + (1 - coefficient) * data[i]; data[i] = state; }\n  }\n  function dcBlock(data, rate, cutoff) {\n    const r = Math.max(0, 1 - 2 * Math.PI * cutoff / rate);\n    let previous = 0, state = 0;\n    for (let i = 0; i < data.length; i++) { const x = data[i]; state = x - previous + r * state; previous = x; data[i] = state; }\n  }\n  // RBJ second-order Butterworth low-pass, run in place.\n  function biquadLowpass(data, rate, cutoff) {\n    const w = 2 * Math.PI * Math.min(cutoff, rate * 0.45) / rate, alpha = Math.sin(w) / (2 * Math.SQRT1_2), cos = Math.cos(w);\n    const a0 = 1 + alpha, b0 = (1 - cos) / 2 / a0, b1 = (1 - cos) / a0, b2 = b0, a1 = -2 * cos / a0, a2 = (1 - alpha) / a0;\n    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;\n    for (let i = 0; i < data.length; i++) {\n      const x = data[i], y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;\n      x2 = x1; x1 = x; y2 = y1; y1 = y; data[i] = y;\n    }\n  }\n  const rms = (data, from, to) => {\n    let sum = 0, count = 0;\n    for (let i = Math.max(0, from); i < Math.min(data.length, to); i++) { sum += data[i] * data[i]; count++; }\n    return count ? Math.sqrt(sum / count) : 0;\n  };\n\n  function diffuse(rate, type) {\n    const preset = DIFFUSE[type], length = samples(rate, type), delay = Math.floor(rate * preset.delay);\n    return [0, 1].map(() => {\n      const data = new Float32Array(length);\n      let filtered = 0;\n      for (let i = delay; i < length; i++) {\n        filtered = filtered * preset.damping + (Math.random() * 2 - 1) * (1 - preset.damping);\n        data[i] = filtered * Math.pow(1 - (i - delay) / (length - delay), preset.decay);\n      }\n      return data;\n    });\n  }\n\n  // Sabine: RT60 = 0.161 V / Σ(S α).\n  function roomAcoustics(room = ROOM) {\n    const [x, y, z] = room.size, volume = x * y * z;\n    const areas = [y * z, x * z, x * y];\n    const absorbed = areas.reduce((sum, area, axis) => sum + area * (room.absorption[axis][0] + room.absorption[axis][1]), 0);\n    return { volume, rt60: 0.161 * volume / absorbed, mixing: room.mixing };\n  }\n  function room(rate, config = ROOM) {\n    const length = samples(rate, 'room'), { rt60 } = roomAcoustics(config);\n    const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);\n    const ears = [-1, 1].map(side => [config.listener[0], config.listener[1] + side * config.ears, config.listener[2]]);\n    const direct = ears.map(ear => distance(config.source, ear));\n    const early = ears.map(() => Array.from({ length: config.order }, () => new Float32Array(length)));\n    const deposit = (data, at, amount) => {\n      const index = Math.floor(at), fraction = at - index;\n      if (index >= 0 && index < length) data[index] += amount * (1 - fraction);\n      if (index + 1 >= 0 && index + 1 < length) data[index + 1] += amount * fraction;\n    };\n    // Image sources: the reflection count on each axis is |n|; odd images mirror the source.\n    const span = config.order;\n    for (let nx = -span; nx <= span; nx++) for (let ny = -span; ny <= span; ny++) for (let nz = -span; nz <= span; nz++) {\n      const order = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);\n      if (!order || order > config.order) continue;\n      const image = [], attenuation = [nx, ny, nz].reduce((product, n, axis) => {\n        const size = config.size[axis], source = config.source[axis];\n        image[axis] = n % 2 === 0 ? source + n * size : (size - source) + n * size;\n        const far = n > 0 ? Math.ceil(n / 2) : Math.floor(-n / 2), near = n > 0 ? Math.floor(n / 2) : Math.ceil(-n / 2);\n        const [alphaNear, alphaFar] = config.absorption[axis];\n        return product * Math.pow(Math.sqrt(1 - alphaNear), near) * Math.pow(Math.sqrt(1 - alphaFar), far);\n      }, 1);\n      ears.forEach((ear, channel) => {\n        const d = distance(image, ear);\n        // Time is relative to the direct sound, which the dry path already carries.\n        deposit(early[channel][order - 1], (d - direct[channel]) / SOUND * rate, attenuation * direct[channel] / d);\n      });\n    }\n    // Walls soak up highs: every bounce is one more pass through a gentle low-pass.\n    const wall = lowpassCoefficient(rate, config.wallCutoff);\n    const output = early.map(byOrder => {\n      const sum = new Float32Array(length);\n      byOrder.forEach((data, index) => {\n        for (let pass = 0; pass <= index; pass++) onePole(data, wall);\n        for (let i = 0; i < length; i++) sum[i] += data[i];\n      });\n      return sum;\n    });\n    // Diffuse tail: decorrelated noise whose highs die faster, faded in from the mixing time and\n    // scaled so that, across the crossfade, it carries the same energy as the reflections it joins.\n    const start = Math.floor(config.mixing * rate), blend = Math.max(1, Math.round(config.blend * rate));\n    const windowFrom = start, windowTo = start + blend + 1;\n    const common = Float32Array.from({ length }, () => Math.random() * 2 - 1);\n    const envelope = Float32Array.from({ length }, (_, i) => Math.exp(-6.908 * (i / rate) / rt60));\n    const smoothing = Float32Array.from({ length }, (_, i) => lowpassCoefficient(rate, config.tailCutoff[0] * Math.pow(config.tailCutoff[1] / config.tailCutoff[0], i / length)));\n    for (const sum of output) {\n      const tail = new Float32Array(length);\n      let state = 0;\n      for (let i = 0; i < length; i++) {\n        const k = smoothing[i], noise = Math.sqrt(0.3) * common[i] + Math.sqrt(0.7) * (Math.random() * 2 - 1);\n        state = k * state + (1 - k) * noise;\n        tail[i] = state * envelope[i];\n      }\n      const earlyLevel = rms(sum, windowFrom, windowTo), tailLevel = rms(tail, windowFrom, windowTo);\n      const scale = earlyLevel > 0 && tailLevel > 0 ? earlyLevel / tailLevel : 0.5;\n      for (let i = start; i < length; i++) sum[i] += tail[i] * scale * Math.min(1, (i - start) / blend);\n    }\n    return output;\n  }\n\n  // One spring is a loop: delay → low-pass → M stretched all-pass sections, fed back with the gain\n  // that gives the wanted RT60. The stretched all-pass (a + z^-K) / (1 + a z^-K) delays frequencies\n  // near the transition frequency fs / 2K the most, so each echo spreads into a rising chirp and\n  // later echoes, having passed the chain more often, spread further, exactly as a real spring does.\n  function spring(rate, springs = SPRINGS, config = SPRING) {\n    const length = samples(rate, 'spring');\n    const output = [new Float32Array(length), new Float32Array(length)];\n    for (const unit of springs) {\n      const a = config.coefficient, sections = config.sections;\n      const K = Math.max(1, Math.round(rate / (2 * unit.cutoff)));\n      const settle = sections * K * (1 - a) / (1 + a);\n      const loop = Math.max(1, Math.round(unit.period * rate - settle));\n      const period = (loop + settle) / rate, feedback = Math.pow(10, -3 * period / unit.rt60);\n      // Losses in the wire: each pass darkens the sound, so the chirp's top end dies first.\n      const damping = lowpassCoefficient(rate, unit.cutoff);\n      const half = Math.round(unit.period * rate / 2);\n      const delay = new Float32Array(loop), xs = new Float32Array(sections * K), ys = new Float32Array(sections * K);\n      let dp = 0, p = 0, lp = 0;\n      const rendered = new Float32Array(length);\n      for (let i = 0; i < length; i++) {\n        let s = (i === 0 ? 1 : 0) + feedback * delay[dp];\n        lp = damping * lp + (1 - damping) * s; s = lp;\n        for (let m = 0; m < sections; m++) {\n          const at = m * K + p, y = a * s + xs[at] - a * ys[at];\n          xs[at] = s; ys[at] = y; s = y;\n        }\n        delay[dp] = s; dp = dp + 1 === loop ? 0 : dp + 1;\n        p = p + 1 === K ? 0 : p + 1;\n        if (i + half < length) rendered[i + half] = s;\n      }\n      // The pickup only hears up to the transition frequency; above it the mirrored chirps go.\n      dcBlock(rendered, rate, config.highpass);\n      biquadLowpass(rendered, rate, unit.cutoff * 1.15);\n      biquadLowpass(rendered, rate, unit.cutoff * 1.4);\n      output.forEach((data, channel) => { for (let i = 0; i < length; i++) data[i] += rendered[i] * unit.mix[channel]; });\n    }\n    return output;\n  }\n\n  function render(type, rate) {\n    if (type === 'room') return room(rate);\n    if (type === 'spring') return spring(rate);\n    return diffuse(rate, DIFFUSE[type] ? type : 'hall');\n  }\n  (typeof window === 'undefined' ? globalThis : window).PonReverbCore = { TYPES, NAMES, SECONDS, ROOM, SPRINGS, render, room, spring, diffuse, roomAcoustics, samples };\n})();\n\n// One short-lived worker per uncached response; transfer samples without copying them.\n\nself.onmessage = ({ data }) => {\n  try {\n    const channels = self.PonReverbCore.render(data.type, data.rate);\n    self.postMessage({ channels }, channels.map(channel => channel.buffer));\n  } catch {\n    self.postMessage({ error: 'Unable to render reverb response' });\n  }\n};\n","pad-effects-worklet.js":"\n// A look-ahead peak limiter for PADs: gain is turned down a few milliseconds before a peak arrives\n// and released smoothly afterwards, so the ceiling holds without the distortion of hard clipping.\nclass PonLimiterProcessor extends AudioWorkletProcessor {\n  static get parameterDescriptors() {\n    return [{ name: 'ceiling', defaultValue: -1, minValue: -60, maxValue: 0, automationRate: 'k-rate' }];\n  }\n  constructor() {\n    super();\n    this.ahead = Math.max(1, Math.round(sampleRate * 0.003));\n    this.delay = [new Float32Array(this.ahead), new Float32Array(this.ahead)];\n    this.write = 0;\n    // Sliding-window minimum of the wanted gain over the look-ahead span.\n    this.capacity = this.ahead + 2;\n    this.wanted = new Float32Array(this.capacity);\n    this.queue = new Float64Array(this.capacity);\n    this.head = 0; this.length = 0; this.count = 0;\n    this.envelope = 1;\n    this.attack = 1 - Math.exp(-5 / this.ahead);\n    this.release = 1 - Math.exp(-1 / (sampleRate * 0.1));\n  }\n  process(inputs, outputs, parameters) {\n    const input = inputs[0], output = outputs[0];\n    // This node is reused between PAD plays. Process silence to drain look-ahead state.\n    const ceiling = Math.pow(10, parameters.ceiling[0] / 20);\n    const channels = Math.min(output.length, 2), frames = output[0].length;\n    const { ahead, capacity, wanted, queue, delay } = this;\n    for (let i = 0; i < frames; i++) {\n      let peak = 0;\n      for (let channel = 0; channel < channels; channel++) {\n        const level = Math.abs(input[channel]?.[i] ?? 0);\n        if (level > peak) peak = level;\n      }\n      const want = peak > ceiling ? ceiling / peak : 1;\n      const index = this.count++;\n      wanted[index % capacity] = want;\n      while (this.length && wanted[queue[(this.head + this.length - 1) % capacity] % capacity] >= want) this.length--;\n      queue[(this.head + this.length) % capacity] = index; this.length++;\n      while (queue[this.head] < index - ahead) { this.head = (this.head + 1) % capacity; this.length--; }\n      const target = wanted[queue[this.head] % capacity];\n      this.envelope += (target - this.envelope) * (target < this.envelope ? this.attack : this.release);\n      for (let channel = 0; channel < channels; channel++) {\n        const buffer = delay[channel], delayed = buffer[this.write];\n        buffer[this.write] = input[channel]?.[i] ?? 0;\n        const sample = delayed * this.envelope;\n        output[channel][i] = sample > ceiling ? ceiling : sample < -ceiling ? -ceiling : sample;\n      }\n      this.write = (this.write + 1) % ahead;\n    }\n    return true;\n  }\n}\nregisterProcessor('pon-limiter', PonLimiterProcessor);\n"}, urls = new Map();
   // Worklets and workers are requested by file name at runtime; serve the embedded copies instead.
@@ -3708,10 +3727,10 @@ body{font-family:'Hiragino Kaku Gothic ProN','Yu Gothic',-apple-system,BlinkMacS
 body.bgm-expanded-open{overflow:hidden}
 .bgm-expanded-close{display:none}
 .bgm-expanded>.bgm-expanded-close{display:block;position:absolute;right:12px;top:12px;z-index:10}
-</style></head><body><div id="saveNotice" popover="manual" role="status" aria-live="polite" aria-atomic="true" hidden=""><strong id="saveNoticeTitle"></strong><span id="saveNoticeDetail"></span></div><div class="scene" aria-hidden="true"><img id="backImage" alt="" hidden=""><div id="backShade" hidden=""></div></div><nav class="site-nav"><div class="brandmark"><span class="brandicon">♪</span><span>PON.β版 SOUNDBOARD</span></div><div class="nav-actions"><button id="backgroundButton">背景を変更</button><button id="adminButton" type="button" aria-haspopup="dialog" aria-controls="adminSettings">管理画面</button><button id="remoteButton" type="button" aria-haspopup="dialog" aria-controls="remoteSettings">同時操作・スマホコントローラー</button></div></nav><main><header><div><div class="eyebrow">PERSONAL SOUND SPACE</div><h1>PON<span>.</span><small class="brand-beta">β版</small></h1></div><div class="header-buttons"></div></header><div class="toolbar folderbar"><button id="folder" class="primary">PONフォルダを選択</button><span id="folderName">フォルダ未選択</span><span id="saveState" class="hint" role="status" aria-live="polite"></span></div><div class="toolbar"><label>マスター <input id="master" type="range" min="0" max="100" value="80"><output id="masterValue">80%</output></label><label>再生方式 <select id="mode"><option value="mix">複数の音を同時再生</option><option value="solo">1つずつ再生</option></select></label><button id="export">設定を保存</button><button id="import">保存データを開く</button><button id="clearCache" type="button" title="再生済みの音声・サムネイルなどのキャッシュを削除します。PONフォルダの音声や設定は削除されません。">キャッシュを削除</button></div><div id="status" role="status" aria-live="polite">フォルダ未選択</div><div class="panel-visibility" role="group" aria-label="PADとBGMの表示切替"><span class="panel-visibility-label">表示するUI</span><button id="togglePadPanel" type="button" aria-expanded="true" aria-controls="padPanel">PADを非表示</button><button id="toggleBgmPanel" type="button" aria-expanded="true" aria-controls="bgmPanel">BGMを非表示</button></div><section id="padPanel" aria-label="PAD"><div class="workspace-label"><span>SOUND PATTERNS</span><span>9 PADS / KEYBOARD READY</span></div><div class="tabbar"><div id="tabs" class="tabs" role="tablist" aria-label="音声パターン"></div><button id="newTab">＋ パターン追加</button></div><div class="tabtools"><button id="renameTab">名前変更</button><button id="duplicateTab">複製</button><button id="deleteTab">削除</button></div><div id="grid" role="tabpanel" aria-label="選択中のパターン"></div></section><section id="bgmPanel" class="bgm-panel" aria-labelledby="bgmHeading"><div class="bgm-heading"><h2 id="bgmHeading">BGM</h2><span class="bgm-badge">YouTube · ∞ LOOP</span></div><div class="bgm-layout" id="bgmLayout"><div class="bgm-screen" id="bgmScreen"><div id="bgmVideo"></div><div id="bgmPlaceholder"><span class="bgm-symbol">♫</span><span>お気に入りの動画を、BGMに。</span></div></div><div class="bgm-control"><label for="bgmUrl">YouTubeの動画リンク</label><input id="bgmUrl" type="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off"><div class="bgm-buttons"><button id="bgmLoad" class="primary">▶ 読み込んで再生</button><button id="bgmPause" disabled="">一時停止</button><button id="bgmStop">■ 停止</button></div><label class="bgm-volume" for="bgmVolume">BGM音量<input id="bgmVolume" type="range" min="0" max="100" value="60"><output id="bgmVolumeValue">60%</output></label><details class="bgm-display" open=""><summary>動画の表示をカスタマイズ</summary><label for="bgmWidth">幅<input id="bgmWidth" type="range" min="240" max="1200" step="10" value="480"><output id="bgmWidthValue">480px</output></label><label for="bgmHeight">高さ<input id="bgmHeight" type="range" min="200" max="800" step="10" value="270"><output id="bgmHeightValue">270px</output></label><label for="bgmRatio"><input id="bgmRatio" type="checkbox" checked="">16:9の比率を保つ</label><label for="bgmPosition">配置<select id="bgmPosition"><option value="left">左（操作欄と横並び）</option><option value="right">右（操作欄と横並び）</option><option value="top">中央（操作欄の上）</option></select></label><button id="bgmDisplayReset" type="button">標準の表示に戻す</button></details><p id="bgmStatus" role="status" aria-live="polite">YouTubeの動画リンクを貼り付けてください。</p><div class="bgm-links"><a id="bgmExternal" href="#" target="_blank" rel="noopener noreferrer" hidden="">YouTubeで開く ↗</a><button id="bgmClear" disabled="">リンク解除</button></div></div></div></section></main><dialog id="adminSettings" aria-labelledby="adminHeading">
-<div class="admin-heading"><div><span class="eyebrow">CONTROL ROOM</span><h2 id="adminHeading">管理画面</h2></div><button id="adminClose" type="button">閉じる</button></div>
-<form id="adminUnlock"><p class="hint">設定を変更するには、管理パスワードを入力してください。</p><label for="adminPassword">パスワード</label><input id="adminPassword" type="password" autocomplete="current-password" required="" aria-describedby="adminError"><p id="adminError" role="alert"></p><button id="adminSubmit" type="submit" class="primary">ロックを解除</button></form>
-<section id="adminControls" hidden="" aria-label="管理設定"><p class="hint">音声出力とコントローラーの設定を管理します。管理画面を閉じると再ロックします。</p><div id="adminSettingsActions"><button id="dawButton" type="button" aria-haspopup="dialog" aria-controls="dawSettings">DAWへ送る I/O設定</button></div></section>
+</style></head><body><div id="saveNotice" popover="manual" role="status" aria-live="polite" aria-atomic="true" hidden=""><strong id="saveNoticeTitle"></strong><span id="saveNoticeDetail"></span></div><div class="scene" aria-hidden="true"><img id="backImage" alt="" hidden=""><div id="backShade" hidden=""></div></div><nav class="site-nav"><div class="brandmark"><span class="brandicon">♪</span><span>PON.β版 SOUNDBOARD</span></div><div class="nav-actions"><button id="backgroundButton">背景を変更</button><button id="adminButton" type="button" aria-haspopup="dialog" aria-controls="adminSettings">管理者モード</button><button id="remoteButton" type="button" aria-haspopup="dialog" aria-controls="remoteSettings">同時操作・スマホコントローラー</button></div></nav><main><header><div><div class="eyebrow">PERSONAL SOUND SPACE</div><h1>PON<span>.</span><small class="brand-beta">β版</small></h1></div><div class="header-buttons"></div></header><div class="toolbar folderbar"><button id="folder" class="primary">PONフォルダを選択</button><span id="folderName">フォルダ未選択</span><span id="saveState" class="hint" role="status" aria-live="polite"></span></div><div class="toolbar"><label>マスター <input id="master" type="range" min="0" max="100" value="80"><output id="masterValue">80%</output></label><label>再生方式 <select id="mode"><option value="mix">複数の音を同時再生</option><option value="solo">1つずつ再生</option></select></label><button id="export">設定を保存</button><button id="import">保存データを開く</button><button id="clearCache" type="button" title="再生済みの音声・サムネイルなどのキャッシュを削除します。PONフォルダの音声や設定は削除されません。">キャッシュを削除</button></div><div id="status" role="status" aria-live="polite">フォルダ未選択</div><div class="panel-visibility" role="group" aria-label="PADとBGMの表示切替"><span class="panel-visibility-label">表示するUI</span><button id="togglePadPanel" type="button" aria-expanded="true" aria-controls="padPanel">PADを非表示</button><button id="toggleBgmPanel" type="button" aria-expanded="true" aria-controls="bgmPanel">BGMを非表示</button></div><section id="padPanel" aria-label="PAD"><div class="workspace-label"><span>SOUND PATTERNS</span><span>9 PADS / KEYBOARD READY</span></div><div class="tabbar"><div id="tabs" class="tabs" role="tablist" aria-label="音声パターン"></div><button id="newTab">＋ パターン追加</button></div><div class="tabtools"><button id="renameTab">名前変更</button><button id="duplicateTab">複製</button><button id="deleteTab">削除</button></div><div id="grid" role="tabpanel" aria-label="選択中のパターン"></div></section><section id="bgmPanel" class="bgm-panel" aria-labelledby="bgmHeading"><div class="bgm-heading"><h2 id="bgmHeading">BGM</h2><span class="bgm-badge">YouTube · ∞ LOOP</span></div><div class="bgm-layout" id="bgmLayout"><div class="bgm-screen" id="bgmScreen"><div id="bgmVideo"></div><div id="bgmPlaceholder"><span class="bgm-symbol">♫</span><span>お気に入りの動画を、BGMに。</span></div></div><div class="bgm-control"><label for="bgmUrl">YouTubeの動画リンク</label><input id="bgmUrl" type="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off"><div class="bgm-buttons"><button id="bgmLoad" class="primary">▶ 読み込んで再生</button><button id="bgmPause" disabled="">一時停止</button><button id="bgmStop">■ 停止</button></div><label class="bgm-volume" for="bgmVolume">BGM音量<input id="bgmVolume" type="range" min="0" max="100" value="60"><output id="bgmVolumeValue">60%</output></label><details class="bgm-display" open=""><summary>動画の表示をカスタマイズ</summary><label for="bgmWidth">幅<input id="bgmWidth" type="range" min="240" max="1200" step="10" value="480"><output id="bgmWidthValue">480px</output></label><label for="bgmHeight">高さ<input id="bgmHeight" type="range" min="200" max="800" step="10" value="270"><output id="bgmHeightValue">270px</output></label><label for="bgmRatio"><input id="bgmRatio" type="checkbox" checked="">16:9の比率を保つ</label><label for="bgmPosition">配置<select id="bgmPosition"><option value="left">左（操作欄と横並び）</option><option value="right">右（操作欄と横並び）</option><option value="top">中央（操作欄の上）</option></select></label><button id="bgmDisplayReset" type="button">標準の表示に戻す</button></details><p id="bgmStatus" role="status" aria-live="polite">YouTubeの動画リンクを貼り付けてください。</p><div class="bgm-links"><a id="bgmExternal" href="#" target="_blank" rel="noopener noreferrer" hidden="">YouTubeで開く ↗</a><button id="bgmClear" disabled="">リンク解除</button></div></div></div></section></main><dialog id="adminSettings" aria-labelledby="adminHeading">
+<div class="admin-heading"><div><span class="eyebrow">CONTROL ROOM</span><h2 id="adminHeading">管理者モード</h2></div><button id="adminClose" type="button">閉じる</button></div>
+<form id="adminUnlock"><p class="hint">管理者モードにするには、管理パスワードを入力してください。ログインすると管理者設定が使えるようになります。</p><label for="adminPassword">パスワード</label><input id="adminPassword" type="password" autocomplete="current-password" required="" aria-describedby="adminError"><p id="adminError" role="alert"></p><button id="adminSubmit" type="submit" class="primary">ロックを解除</button></form>
+<section id="adminControls" hidden="" aria-label="管理設定"><p class="hint">管理者モード中です。音声出力とコントローラーの設定を管理します。閉じても管理者モードは続き、「管理者ログアウト」で終了します。</p><div id="adminSettingsActions"><button id="dawButton" type="button" aria-haspopup="dialog" aria-controls="dawSettings">DAWへ送る I/O設定</button></div></section>
 </dialog><dialog id="dawSettings" class="daw-panel" aria-labelledby="dawHeading"><div class="bgm-heading"><h2 id="dawHeading">DAWへ送る I/O設定</h2><button id="dawClose" type="button">閉じる</button></div>
 
 <button id="dawDevices" type="button">出力機器を取得・更新</button>
@@ -6724,6 +6743,8 @@ body.pad-dock-enabled.pad-fixed-layout{padding-bottom:var(--pad-dock-occupied-he
         else if (!runtime.players[index]) createBgmPlayer(pattern, index, id, token, false);
       } catch { bgmSay('次の曲を読み込めませんでした。プレイリストから再試行してください。'); }
     },
+    // A newer playlist click makes any switch still waiting give up instead of playing its old track.
+    supersede() { switchToken++; },
     // Kept for callers that only switch to the queued "next song".
     async playStandby(pattern, i) {
       const queued = api.getStandby();
@@ -6745,6 +6766,7 @@ body.pad-dock-enabled.pad-fixed-layout{padding-bottom:var(--pad-dock-occupied-he
         pattern.videos.forEach((_, index) => { const s = state(pattern, index); clearInterval(s.timer); s.timer = null; s.returning = false; s.natural = false; delete s.fadeInOverride; });
         const silence = p.mode === 'silence' ? { fadeOut: p.fadeOut, silence: p.silence, fadeIn: p.fadeIn } : null;
         await startBgmCrossfade({ from, to: pattern, index: i, seconds: p.seconds, silence, pauseSource: true });
+        if (token !== switchToken) return true;
         // A started switch is still running or has already finished (which mutes the source).
         return crossfadeIncludes(pattern) || from.muted;
       }
@@ -6759,7 +6781,9 @@ body.pad-dock-enabled.pad-fixed-layout{padding-bottom:var(--pad-dock-occupied-he
       if (p.mode === 'silence') {
         outgoing.fadeOutOverride = p.fadeOut;
         api.stop(pattern, playing, 'pause');
-        await new Promise(resolve => setTimeout(resolve, (p.fadeOut + p.silence) * 1000));
+        // Wait out fade-out + silence, but stop waiting as soon as a newer selection arrives.
+        const waitUntil = performance.now() + (p.fadeOut + p.silence) * 1000;
+        while (performance.now() < waitUntil && token === switchToken) await new Promise(resolve => setTimeout(resolve, 50));
         if (token !== switchToken || runtime.epoch !== epoch || !bgmPatterns.includes(pattern) || !pattern.videos[i]) return true;
         await api.selectAndPlay(pattern, i, p.fadeIn);
       } else {
@@ -7854,19 +7878,41 @@ action.onclick = async () => {
         badge.className = 'pad-playlist-next'; badge.textContent = '次の曲 · 待機中';
         title.prepend(badge);
       }
-      button.onclick = async () => {
+      button.onclick = () => requestPlaylistSelection(source, i);
+      list.append(button);
+    });
+  }
+  // Rapid clicks: selections run one at a time and only the most recent click is carried out, so a
+  // switch that was superseded mid-crossfade can never fall back to playing the older track.
+  let selectionBusy = false, pendingSelection = null, selectionSeq = 0;
+  async function requestPlaylistSelection(source, i) {
+    pendingSelection = { source, i, seq: ++selectionSeq };
+    if (selectionBusy) { window.PonVideoSettings?.supersede?.(); return; }
+    selectionBusy = true;
+    try {
+      while (pendingSelection) { const job = pendingSelection; pendingSelection = null; await runPlaylistSelection(job); }
+    } finally { selectionBusy = false; }
+  }
+  async function runPlaylistSelection({ source, i, seq }) {
+        const stale = () => seq !== selectionSeq;
+        if (!bgmPatterns.includes(source) || !source.videos[i]) return;
+        const queuedNow = window.PonVideoSettings?.getStandby?.();
+        const isNext = queuedNow?.pattern === source && queuedNow.index === i;
         const runtime = bgmRuntime(source);
         const nextFrame = runtime.list?.querySelector('[data-track-index="' + i + '"] .bgm-frame');
         if (bgmFullscreenElement() && nextFrame !== bgmFullscreenElement()) {
           try { await openBgmFullscreen(nextFrame); }
           catch { bgmSay('動画の全画面切替ができませんでした。'); return; }
+          if (stale()) return;
         }
         // Selections switch with the shared "next song" setting when something else is playing.
         const videoSettings = window.PonVideoSettings;
         const switching = videoSettings?.switchSelection ? videoSettings.switchSelection(source, i)
           : isNext && videoSettings?.playStandby ? videoSettings.playStandby(source, i) : false;
         const revealed = revealTrack(source, i);
-        if (switching && await switching) {
+        const switched = switching ? await switching : false;
+        if (stale()) { syncPlaylist(); syncTransport(); return; }
+        if (switched) {
           if (source !== bgm) switchBgmPattern(bgmPatterns.indexOf(source));
           if (!revealed) revealTrack(source, i);
           syncPlaylist(); syncTransport(); return;
@@ -7878,9 +7924,6 @@ action.onclick = async () => {
         await playing;
         syncPlaylist();
         syncTransport();
-      };
-      list.append(button);
-    });
   }
   let enabled = false, placement = 'fixed', collapsed = false;
   const mode = document.createElement('select');
@@ -9323,9 +9366,27 @@ if (initialCloudId) window.PonShortcutTools.restore(initialCloudId);
     get('adminError').textContent = '';
     get('adminSubmit').disabled = false;
   }
-  get('adminButton').onclick = () => { reset(); panel.showModal(); get('adminPassword').focus(); };
+  // Admin mode: once logged in, the settings stay unlocked (and admin-only UI visible) until logout or reload.
+  const adminMode = () => document.documentElement.classList.contains('pon-admin-session');
+  function showControls() {
+    unlocked = true;
+    get('adminUnlock').hidden = true;
+    get('adminControls').hidden = false;
+    get('adminHeading').textContent = '管理者設定';
+  }
+  function syncButton() {
+    const on = adminMode();
+    get('adminButton').textContent = on ? '管理者設定' : '管理者モード';
+    get('adminButton').classList.toggle('is-admin-mode', on);
+    get('adminButton').title = on ? '管理者モード中（管理者設定を開く）' : 'パスワードを入力して管理者モードにする';
+    if (!on) get('adminHeading').textContent = '管理者モード';
+  }
+  get('adminButton').onclick = () => {
+    if (adminMode()) { showControls(); panel.showModal(); get('dawButton')?.focus(); return; }
+    reset(); panel.showModal(); get('adminPassword').focus();
+  };
   get('adminClose').onclick = () => panel.close();
-  panel.addEventListener('close', () => { reset(); get('adminButton').focus(); });
+  panel.addEventListener('close', () => { if (!adminMode()) reset(); get('adminButton').focus(); });
   get('adminUnlock').onsubmit = async event => {
     event.preventDefault();
     const current = ++attempt;
@@ -9344,8 +9405,9 @@ if (initialCloudId) window.PonShortcutTools.restore(initialCloudId);
         return;
       }
       unlocked = true;
-      get('adminUnlock').hidden = true;
-      get('adminControls').hidden = false;
+      // Admin-only UI (e.g. pattern pitch/reverb) stays visible until reload or explicit logout.
+      document.documentElement.classList.add('pon-admin-session');
+      showControls(); syncButton();
       get('dawButton').focus();
     } catch {
       if (current === attempt) get('adminError').textContent = 'ロックを解除できません。HTTPSで開き直してください。';
@@ -9354,6 +9416,13 @@ if (initialCloudId) window.PonShortcutTools.restore(initialCloudId);
     }
   };
   window.PonAdmin = {
+    isAdminMode: adminMode,
+    logout() {
+      document.documentElement.classList.remove('pon-admin-session');
+      if (child?.open) child.close();
+      if (panel.open) panel.close();
+      reset(); syncButton();
+    },
     open(dialog) {
       if (!unlocked || !panel.open || child) return;
       child = dialog;
@@ -9544,7 +9613,7 @@ if (initialCloudId) window.PonShortcutTools.restore(initialCloudId);
   const say = text => { note.textContent = text; };
   if (location.protocol === 'file:') {
     button.disabled = true;
-    note.textContent = 'このファイルはオフライン版です。最新版の書き出しは公開サイトの管理画面から行ってください。';
+    note.textContent = 'このファイルはオフライン版です。最新版の書き出しは公開サイトの管理者設定から行ってください。';
     return;
   }
   button.onclick = async () => {
@@ -10692,7 +10761,7 @@ function mergeEnvironment(data, current, amountLimits) {
     doc.head.innerHTML = '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Audio Spectrum — PON</title>';
     const css = doc.createElement('link');
     css.rel = 'stylesheet';
-    css.href = new URL('data:text/css;charset=utf-8,.site-waves%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%20%20color%3A%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20opacity%3A%20.2%3B%0A%7D%0A%0A.site-waves%20svg%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20top%3A%200%3B%0A%20%20left%3A%200%3B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20200%25%3B%0A%20%20height%3A%20100%25%3B%0A%20%20overflow%3A%20visible%3B%0A%20%20scale%3A%201%20var(--effect-scale%2C%201)%3B%0A%20%20will-change%3A%20transform%3B%0A%7D%0A%0A.site-waves__ribbon%20%7B%0A%20%20animation%3A%20site-wave-drift%2032s%20linear%20infinite%3B%0A%7D%0A%0A.site-waves__ribbon--second%20%7B%0A%20%20animation-duration%3A%2046s%3B%0A%20%20animation-direction%3A%20reverse%3B%0A%20%20opacity%3A%20.55%3B%0A%7D%0A%0A.site-waves__ribbon--third%20%7B%0A%20%20animation-duration%3A%2058s%3B%0A%20%20opacity%3A%20.3%3B%0A%7D%0A%0A.site-waves%5Bdata-paused%5D%20.site-waves__ribbon%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A.site-animation-controls%20%7B%0A%20%20display%3A%20grid%3B%0A%20%20gap%3A%206px%3B%0A%20%20margin-top%3A%2012px%3B%0A%7D%0A%0Adialog.site-effects-dialog%20%7B%0A%20%20box-sizing%3A%20border-box%3B%0A%20%20width%3A%20min(960px%2C%20calc(100vw%20-%2024px))%3B%0A%20%20max-height%3A%20calc(100dvh%20-%2024px)%3B%0A%20%20overflow%3A%20auto%3B%0A%20%20padding%3A%2020px%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%2018px%3B%0A%20%20background%3A%20var(--panel%2C%20%230c2037)%3B%0A%20%20color%3A%20var(--text%2C%20%23eaf4ff)%3B%0A%7D%0A%0A.site-effects-dialog%3A%3Abackdrop%20%7B%20background%3A%20%23030913aa%3B%20%7D%0A.site-effects-dialog%20h2%20%7B%20margin%3A%200%200%2012px%3B%20font-size%3A%2020px%3B%20%7D%0A.site-effects-dialog%20p%20%7B%20margin%3A%200%3B%20line-height%3A%201.8%3B%20%7D%0A.site-effects-actions%20%7B%20display%3A%20flex%3B%20justify-content%3A%20flex-end%3B%20margin-top%3A%2012px%3B%20gap%3A%2012px%3B%20align-items%3A%20center%3B%20%7D%0A%0A.site-waves%5Bhidden%5D%2C%20.site-autumn%5Bhidden%5D%2C%20.site-bubbles%5Bhidden%5D%2C%20.site-flowers%5Bhidden%5D%20%7B%0A%20%20display%3A%20none%3B%0A%7D%0A%0Abutton.site-waves-toggle%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20fit-content%3B%0A%20%20min-height%3A%2044px%3B%0A%20%20margin%3A%200%3B%0A%20%20padding%3A%208px%2016px%3B%0A%20%20font%3A%20inherit%3B%0A%20%20font-size%3A%2012px%3B%0A%20%20color%3A%20inherit%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%20999px%3B%0A%20%20background%3A%20var(--panel%2C%20%230c2037)%3B%0A%20%20cursor%3A%20pointer%3B%0A%7D%0A%0Abutton.site-waves-toggle%3Afocus-visible%20%7B%0A%20%20outline%3A%203px%20solid%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20outline-offset%3A%203px%3B%0A%7D%0A%0Abutton.site-waves-toggle%5Baria-pressed%3D'true'%5D%20%7B%0A%20%20border-color%3A%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20background%3A%20var(--pill%2C%20%231a3550)%3B%0A%7D%0A%0A%40keyframes%20site-wave-drift%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(0)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(-50%25)%3B%20%7D%0A%7D%0A%0A.site-autumn%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%7D%0A%0A.site-autumn__particle%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20top%3A%20-40px%3B%0A%20%20left%3A%20var(--left)%3B%0A%20%20width%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20opacity%3A%200%3B%0A%20%20animation%3A%20site-autumn-fall%20var(--duration)%20var(--delay)%20linear%20infinite%3B%0A%7D%0A%0A.site-autumn__particle%20svg%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20auto%3B%0A%20%20animation%3A%20site-autumn-flutter%205s%20var(--delay)%20ease-in-out%20infinite%20alternate%3B%0A%7D%0A%0A.site-autumn%5Bdata-paused%5D%20.site-autumn__particle%2C%0A.site-autumn%5Bdata-paused%5D%20svg%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A%40keyframes%20site-autumn-fall%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%20rotate(var(--rotation))%3B%20opacity%3A%200%3B%20%7D%0A%20%2010%25%2C%2085%25%20%7B%20opacity%3A%20.48%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(100vh%20%2B%2080px)%2C%200)%20rotate(calc(var(--rotation)%20%2B%20220deg))%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A%0A%40keyframes%20site-autumn-flutter%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(-12px)%20rotateY(-35deg)%20rotate(-15deg)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(12px)%20rotateY(40deg)%20rotate(15deg)%3B%20%7D%0A%7D%0A%0A.site-bubbles%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%20%20color%3A%20var(--accent%2C%20%238bc5ff)%3B%0A%7D%0A%0A.site-bubbles__particle%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20bottom%3A%20-50px%3B%0A%20%20left%3A%20var(--left)%3B%0A%20%20width%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20height%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20opacity%3A%200%3B%0A%20%20animation%3A%20site-bubble-rise%20var(--duration)%20var(--delay)%20linear%20infinite%3B%0A%7D%0A%0A.site-bubbles__bubble%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20100%25%3B%0A%20%20box-sizing%3A%20border-box%3B%0A%20%20border%3A%201px%20solid%20currentColor%3B%0A%20%20border-radius%3A%2050%25%3B%0A%20%20background%3A%20radial-gradient(ellipse%20at%2028%25%2024%25%2C%20%23ffffffa6%200%2C%20%23ffffffa6%204%25%2C%20transparent%2015%25)%2C%0A%20%20%20%20radial-gradient(circle%20at%2065%25%2075%25%2C%20%23ffffff18%2C%20transparent%2065%25)%3B%0A%20%20box-shadow%3A%20inset%201px%201px%204px%20%23ffffff26%3B%0A%20%20animation%3A%20site-bubble-sway%204s%20var(--delay)%20ease-in-out%20infinite%20alternate%3B%0A%7D%0A%0A.site-bubbles%5Bdata-paused%5D%20.site-bubbles__particle%2C%0A.site-bubbles%5Bdata-paused%5D%20.site-bubbles__bubble%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A%40keyframes%20site-bubble-rise%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%3B%20opacity%3A%200%3B%20%7D%0A%20%2012%25%2C%2080%25%20%7B%20opacity%3A%20.4%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(-100vh%20-%20100px)%2C%200)%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A%0A%40keyframes%20site-bubble-sway%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(-9px)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(9px)%3B%20%7D%0A%7D%0A%0A.site-flowers%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%7D%0A%0A.site-flowers__particle%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20top%3A%20-40px%3B%0A%20%20left%3A%20var(--left)%3B%0A%20%20width%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20opacity%3A%200%3B%0A%20%20animation%3A%20site-flower-fall%20var(--duration)%20var(--delay)%20linear%20infinite%3B%0A%7D%0A%0A.site-flowers__particle%20svg%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20auto%3B%0A%20%20animation%3A%20site-flower-sway%206s%20var(--delay)%20ease-in-out%20infinite%20alternate%3B%0A%7D%0A%0A.site-sakura%20.site-flowers__particle%20svg%20%7B%0A%20%20animation-name%3A%20site-autumn-flutter%3B%0A%7D%0A%0A.site-flowers%5Bdata-paused%5D%20.site-flowers__particle%2C%0A.site-flowers%5Bdata-paused%5D%20svg%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A%40keyframes%20site-flower-fall%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%20rotate(var(--rotation))%3B%20opacity%3A%200%3B%20%7D%0A%20%2010%25%2C%2085%25%20%7B%20opacity%3A%20.55%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(100vh%20%2B%2080px)%2C%200)%20rotate(calc(var(--rotation)%20%2B%20180deg))%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A%0A%40keyframes%20site-flower-sway%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(-14px)%20rotate(-12deg)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(14px)%20rotate(12deg)%3B%20%7D%0A%7D%0A%0A%40media%20(max-width%3A%20600px)%20%7B%0A%20%20.site-waves%20%7B%20opacity%3A%20.14%3B%20%7D%0A%7D%0A%0A%40media%20(prefers-reduced-motion%3A%20reduce)%20%7B%0A%20%20.site-waves__ribbon%20%7B%20animation%3A%20none%3B%20%7D%0A%20%20.site-flowers%20%7B%20display%3A%20none%3B%20%7D%0A%20%20.site-flowers__particle%2C%20.site-flowers__particle%20svg%20%7B%20animation%3A%20none%3B%20%7D%0A%20%20.site-autumn%20%7B%20display%3A%20none%3B%20%7D%0A%20%20.site-autumn__particle%2C%20.site-autumn__particle%20svg%20%7B%20animation%3A%20none%3B%20%7D%0A%20%20.site-bubbles%20%7B%20display%3A%20none%3B%20%7D%0A%20%20.site-bubbles__particle%2C%20.site-bubbles__bubble%20%7B%20animation%3A%20none%3B%20%7D%0A%7D%0A%0A.site-effect-settings%20%7B%0A%20%20display%3A%20grid%3B%0A%20%20grid-template-columns%3A%20170px%20minmax(0%2C%201fr)%20minmax(0%2C%201fr)%20120px%3B%0A%20%20align-items%3A%20center%3B%0A%20%20gap%3A%2016px%3B%0A%20%20padding%3A%208px%2012px%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%2012px%3B%0A%7D%0A.site-effect-range%20%7B%0A%20%20display%3A%20grid%3B%0A%20%20grid-template-columns%3A%203em%20minmax(0%2C%201fr)%203.5em%3B%0A%20%20align-items%3A%20center%3B%0A%20%20gap%3A%208px%3B%0A%20%20font-size%3A%2012px%3B%0A%7D%0A.site-effect-range%20input%20%7B%20width%3A%20100%25%3B%20min-width%3A%200%3B%20margin%3A%200%3B%20accent-color%3A%20var(--accent%2C%20%238bc5ff)%3B%20%7D%0A.site-effect-range%20output%20%7B%20text-align%3A%20right%3B%20font-variant-numeric%3A%20tabular-nums%3B%20%7D%0A.site-effect-range%20input%3Afocus-visible%20%7B%20outline%3A%202px%20solid%20var(--accent%2C%20%238bc5ff)%3B%20outline-offset%3A%204px%3B%20%7D%0A.site-green%20.site-flowers__particle%20svg%20%7B%20animation-name%3A%20site-autumn-flutter%3B%20%7D%0A.site-snow%20.site-flowers__particle%20%7B%20width%3A%20calc(var(--size)%20*%20.65%20*%20var(--effect-scale%2C%201))%3B%20%7D%0A%0A.site-effect-heading%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20justify-content%3A%20space-between%3B%20gap%3A%208px%3B%20font-size%3A%2013px%3B%20%7D%0A.site-effect-heading%20button%20%7B%20min-height%3A%2032px%3B%20padding%3A%205px%2010px%3B%20flex-shrink%3A%200%3B%20%7D%0A.site-effect-settings%5Bhidden%5D%2C%20.site-effects-pagination%5Bhidden%5D%20%7B%20display%3A%20none%3B%20%7D%0A.site-effect-settings%20.site-effect-range%20%7B%20margin%3A%200%3B%20%7D%0A.site-effect-settings%20.site-effect-random%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20gap%3A%206px%3B%20margin%3A%200%3B%20font-size%3A%2012px%3B%20cursor%3A%20pointer%3B%20%7D%0A.site-effect-random%20input%20%7B%20width%3A%2016px%3B%20height%3A%2016px%3B%20margin%3A%200%3B%20accent-color%3A%20var(--accent%2C%20%238bc5ff)%3B%20%7D%0A.site-effects-toolbar%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20gap%3A%2012px%3B%20margin-top%3A%2012px%3B%20%7D%0A.site-effects-toolbar%20span%20%7B%20font-size%3A%2012px%3B%20%7D%0A.site-effects-disable-all%20%7B%20border-color%3A%20%23b86c79%3B%20background%3A%20color-mix(in%20srgb%2C%20%2362333b%2072%25%2C%20transparent)%3B%20color%3A%20%23fff1f3%3B%20%7D%0A.site-effects-disable-all%3Ahover%3Anot(%3Adisabled)%20%7B%20border-color%3A%20%23d98b98%3B%20background%3A%20%23713d46%3B%20%7D%0A.site-effects-disable-all%3Adisabled%20%7B%20opacity%3A%20.45%3B%20cursor%3A%20default%3B%20%7D%0A.site-effects-pagination%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20gap%3A%2012px%3B%20margin-right%3A%20auto%3B%20%7D%0A.site-effects-pagination%20button%3Adisabled%20%7B%20opacity%3A%20.4%3B%20cursor%3A%20default%3B%20%7D%0A.site-illustration%20.site-flowers__particle%20%7B%20top%3A%20-220px%3B%20opacity%3A%20.7%3B%20animation-name%3A%20site-illustration-fall%3B%20%7D%0A.site-illustration%20img%20%7B%20display%3A%20block%3B%20width%3A%20100%25%3B%20height%3A%20auto%3B%20%7D%0A%40keyframes%20site-illustration-fall%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%20rotate(-10deg)%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(100vh%20%2B%20440px)%2C%200)%20rotate(18deg)%3B%20%7D%0A%7D%0A%40media%20(max-width%3A%20800px)%20%7B%0A%20%20.site-effect-settings%20%7B%20grid-template-columns%3A%20140px%20minmax(0%2C%201fr)%20minmax(0%2C%201fr)%3B%20gap%3A%206px%2012px%3B%20%7D%0A%20%20.site-effect-random%20%7B%20grid-column%3A%201%3B%20grid-row%3A%202%3B%20%7D%0A%20%20.site-effect-range%20%7B%20grid-template-columns%3A%201fr%203.5em%3B%20%7D%0A%20%20.site-effect-range%20input%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20grid-row%3A%202%3B%20%7D%0A%20%20.site-effect-range%20output%20%7B%20grid-column%3A%202%3B%20grid-row%3A%201%3B%20%7D%0A%7D%0A%40media%20(max-width%3A%20640px)%20%7B%0A%20%20dialog.site-effects-dialog%20%7B%20padding%3A%2014px%3B%20%7D%0A%20%20.site-effects-dialog%20h2%20%7B%20margin-bottom%3A%206px%3B%20%7D%0A%20%20.site-effects-dialog%20p%20%7B%20font-size%3A%2012px%3B%20line-height%3A%201.5%3B%20%7D%0A%20%20.site-effects-toolbar%20%7B%20flex-wrap%3A%20wrap%3B%20gap%3A%204px%3B%20%7D%0A%20%20.site-effects-toolbar%20span%20%7B%20flex-basis%3A%20100%25%3B%20%7D%0A%20%20.site-effect-settings%20%7B%20grid-template-columns%3A%20minmax(0%2C%201fr)%20minmax(0%2C%201fr)%3B%20padding%3A%208px%3B%20%7D%0A%20%20.site-effect-heading%20%7B%20grid-column%3A%201%3B%20%7D%0A%20%20.site-effect-settings%20.site-effect-random%20%7B%20grid-column%3A%202%3B%20grid-row%3A%201%3B%20justify-self%3A%20end%3B%20%7D%0A%20%20.site-effect-range%20%7B%20grid-row%3A%202%3B%20gap%3A%204px%3B%20%7D%0A%7D%0A%0A.site-ripples%20%7B%20color%3A%20%2399cbd3%3B%20%7D%0A.site-ripples%20.site-flowers__particle%20%7B%0A%20%20top%3A%20var(--top)%3B%0A%20%20animation-name%3A%20site-ripple-expand%3B%0A%7D%0A.site-ripples%20.site-flowers__particle%20svg%20%7B%20animation%3A%20none%3B%20%7D%0A%40keyframes%20site-ripple-expand%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate(-50%25%2C%20-50%25)%20scale(.12)%3B%20opacity%3A%200%3B%20%7D%0A%20%2018%25%20%7B%20opacity%3A%20.5%3B%20%7D%0A%20%2085%25%2C%20100%25%20%7B%20transform%3A%20translate(-50%25%2C%20-50%25)%20scale(1)%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A.site-light%20%7B%20color%3A%20var(--light-color%2C%20%23f4d59a)%3B%20%7D%0A.site-light%20.site-flowers__particle%20%7B%0A%20%20top%3A%20var(--top)%3B%0A%20%20height%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20animation-name%3A%20site-light-float%3B%0A%7D%0A.site-light__glow%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20100%25%3B%0A%20%20border-radius%3A%2050%25%3B%0A%20%20background%3A%20radial-gradient(circle%2C%20%23fff9eb%200%25%2C%20currentColor%2015%25%2C%20transparent%2070%25)%3B%0A%7D%0A%40keyframes%20site-light-float%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%2050px%2C%200)%20scale(.6)%3B%20opacity%3A%200%3B%20%7D%0A%20%2025%25%20%7B%20opacity%3A%20.55%3B%20%7D%0A%20%2065%25%20%7B%20opacity%3A%20.3%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20-160px%2C%200)%20scale(1.1)%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A.site-effect-color%20%7B%0A%20%20grid-column%3A%201%20%2F%20-1%3B%0A%20%20display%3A%20flex%3B%0A%20%20align-items%3A%20center%3B%0A%20%20gap%3A%2012px%3B%0A%20%20margin%3A%200%3B%0A%20%20font-size%3A%2012px%3B%0A%7D%0A.site-effect-color%20input%20%7B%0A%20%20width%3A%2064px%3B%0A%20%20height%3A%2036px%3B%0A%20%20padding%3A%203px%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%208px%3B%0A%20%20background%3A%20var(--panel%2C%20%230c2037)%3B%0A%20%20cursor%3A%20pointer%3B%0A%7D%0A.site-effect-color%20input%3Afocus-visible%20%7B%0A%20%20outline%3A%202px%20solid%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20outline-offset%3A%203px%3B%0A%7D%0A%0A.site-effects-files%20%7B%20flex-wrap%3A%20wrap%3B%20%7D%0A.site-effects-files%20%5Brole%3D%22status%22%5D%20%7B%20flex-basis%3A%20100%25%3B%20line-height%3A%201.6%3B%20%7D%0A%0A.site-spectrum%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%20auto%203vw%200%3B%0A%20%20height%3A%20min(32vh%2C%20260px)%3B%0A%20%20display%3A%20flex%3B%0A%20%20align-items%3A%20flex-end%3B%0A%20%20gap%3A%20clamp(2px%2C%20.4vw%2C%207px)%3B%0A%20%20z-index%3A%201%3B%0A%20%20pointer-events%3A%20none%3B%0A%20%20opacity%3A%20.4%3B%0A%20%20transform%3A%20scaleY(var(--effect-scale%2C%201))%3B%0A%20%20transform-origin%3A%20bottom%3B%0A%7D%0A.site-spectrum%5Bhidden%5D%20%7B%20display%3A%20none%3B%20%7D%0A.site-spectrum%20%3E%20span%20%7B%0A%20%20flex%3A%201%3B%0A%20%20height%3A%20100%25%3B%0A%20%20min-width%3A%200%3B%0A%20%20border-radius%3A%203px%203px%200%200%3B%0A%20%20background%3A%20linear-gradient(to%20top%2C%20transparent%2C%20var(--spectrum-color%2C%20var(--accent%2C%20%238bc5ff)))%3B%0A%20%20transform%3A%20scaleY(0)%3B%0A%20%20transform-origin%3A%20bottom%3B%0A%7D%0A.site-spectrum-connection%20%7B%0A%20%20grid-column%3A%201%20%2F%20-1%3B%0A%20%20display%3A%20flex%3B%0A%20%20align-items%3A%20center%3B%0A%20%20flex-wrap%3A%20wrap%3B%0A%20%20gap%3A%208px%2016px%3B%0A%20%20font-size%3A%2012px%3B%0A%20%20line-height%3A%201.6%3B%0A%7D%0A.site-spectrum-connection%20span%20%7B%20flex%3A%201%201%20240px%3B%20%7D%0A%0A.site-spectrum-colors%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20min-width%3A%200%3B%20font-size%3A%2012px%3B%20%7D%0A.site-spectrum-colors%20summary%20%7B%20cursor%3A%20pointer%3B%20padding%3A%208px%200%3B%20%7D%0A.site-spectrum-colors%20p%20%7B%20line-height%3A%201.6%3B%20opacity%3A%20.8%3B%20%7D%0A.site-spectrum-color-grid%20%7B%20display%3A%20grid%3B%20grid-template-columns%3A%20repeat(auto-fit%2C%20minmax(210px%2C%201fr))%3B%20gap%3A%208px%3B%20max-height%3A%20260px%3B%20overflow-y%3A%20auto%3B%20margin-top%3A%2012px%3B%20padding%3A%204px%3B%20%7D%0A.site-spectrum-color-grid%20.site-effect-color%20%7B%20grid-column%3A%20auto%3B%20justify-content%3A%20space-between%3B%20%7D%0A.site-spectrum-color-grid%20.site-effect-color%5Bhidden%5D%20%7B%20display%3A%20none%3B%20%7D%0A.site-spectrum-color-grid%20input%20%7B%20flex-shrink%3A%200%3B%20width%3A%2044px%3B%20%7D%0A.site-spectrum-color-grid%20input%3Adisabled%20%7B%20opacity%3A%20.45%3B%20cursor%3A%20default%3B%20%7D%0A%0A%2F*%20Scene%20(0)%2C%20background%20effects%20(1)%2C%20application%20UI%20(2).%20*%2F%0A.site-spectrum%20%7B%20opacity%3A%20.28%3B%20%7D%0A.site-spectrum-shape%20%7B%20display%3A%20none%3B%20width%3A%20100%25%3B%20height%3A%20100%25%3B%20overflow%3A%20visible%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D'rainbow'%5D%20%3E%20span%2C%0A.site-spectrum%5Bdata-mode%3D'ring'%5D%20%3E%20span%20%7B%20visibility%3A%20hidden%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D'rainbow'%5D%20.site-spectrum-shape%2C%0A.site-spectrum%5Bdata-mode%3D'ring'%5D%20.site-spectrum-shape%20%7B%20display%3A%20block%3B%20position%3A%20absolute%3B%20inset%3A%200%3B%20%7D%0A.site-spectrum-grid%20%7B%20fill%3A%20none%3B%20stroke%3A%20currentColor%3B%20stroke-width%3A%201%3B%20opacity%3A%20.25%3B%20%7D%0A.site-spectrum-area%20%7B%20fill%3A%20url(%23spectrum-rainbow)%3B%20stroke%3A%20url(%23spectrum-rainbow)%3B%20stroke-width%3A%202%3B%20%7D%0A.site-spectrum-ring%2C%0A.site-spectrum-spokes%20%7B%20display%3A%20none%3B%20fill%3A%20none%3B%20stroke%3A%20var(--spectrum-ring-color%2C%20%23d0edf0)%3B%20%7D%0A.site-spectrum-ring%20%7B%20stroke-width%3A%20.55%3B%20opacity%3A%20.65%3B%20%7D%0A.site-spectrum-spokes%20%7B%20stroke-width%3A%201.35%3B%20stroke-linecap%3A%20round%3B%20opacity%3A%20.9%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D'ring'%5D%20%7B%0A%20%20inset%3A%200%3B%0A%20%20margin%3A%20auto%3B%0A%20%20width%3A%20min(62vw%2C%2048vh)%3B%0A%20%20height%3A%20min(62vw%2C%2048vh)%3B%0A%20%20transform%3A%20scale(var(--effect-scale%2C%201))%3B%0A%20%20transform-origin%3A%20center%3B%0A%7D%0A.site-spectrum%5Bdata-mode%3D'ring'%5D%20.site-spectrum-ring%2C%0A.site-spectrum%5Bdata-mode%3D'ring'%5D%20.site-spectrum-spokes%20%7B%20display%3A%20block%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D'ring'%5D%20.site-spectrum-area%2C%0A.site-spectrum%5Bdata-mode%3D'ring'%5D%20.site-spectrum-grid%20%7B%20display%3A%20none%3B%20%7D%0A.site-spectrum-mode%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20display%3A%20flex%3B%20flex-wrap%3A%20wrap%3B%20align-items%3A%20center%3B%20gap%3A%208px%2012px%3B%20font-size%3A%2012px%3B%20%7D%0A.site-spectrum-mode%20select%20%7B%20max-width%3A%20100%25%3B%20min-height%3A%2036px%3B%20font%3A%20inherit%3B%20color%3A%20inherit%3B%20background%3A%20var(--panel%2C%20%230c2037)%3B%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%20border-radius%3A%208px%3B%20padding%3A%206px%2010px%3B%20%7D%0A.site-spectrum-mode%20span%20%7B%20flex-basis%3A%20100%25%3B%20line-height%3A%201.6%3B%20opacity%3A%20.8%3B%20%7D%0A.site-spectrum-mode%20select%3Afocus-visible%20%7B%20outline%3A%202px%20solid%20var(--accent%2C%20%238bc5ff)%3B%20outline-offset%3A%203px%3B%20%7D%0A%0A.site-spectrum-settings%20.site-effect-heading%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20justify-content%3A%20flex-start%3B%20flex-wrap%3A%20wrap%3B%20%7D%0A%40media%20(max-width%3A%20640px)%20%7B%0A%20%20.site-spectrum-settings%20.site-effect-random%20%7B%20grid-row%3A%20auto%3B%20%7D%0A%7D%0A', document.baseURI).href;
+    css.href = new URL('data:text/css;charset=utf-8,.site-waves%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%20%20color%3A%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20opacity%3A%20.2%3B%0A%7D%0A%0A.site-waves%20svg%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20top%3A%200%3B%0A%20%20left%3A%200%3B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20200%25%3B%0A%20%20height%3A%20100%25%3B%0A%20%20overflow%3A%20visible%3B%0A%20%20scale%3A%201%20var(--effect-scale%2C%201)%3B%0A%20%20will-change%3A%20transform%3B%0A%7D%0A%0A.site-waves__ribbon%20%7B%0A%20%20animation%3A%20site-wave-drift%2032s%20linear%20infinite%3B%0A%7D%0A%0A.site-waves__ribbon--second%20%7B%0A%20%20animation-duration%3A%2046s%3B%0A%20%20animation-direction%3A%20reverse%3B%0A%20%20opacity%3A%20.55%3B%0A%7D%0A%0A.site-waves__ribbon--third%20%7B%0A%20%20animation-duration%3A%2058s%3B%0A%20%20opacity%3A%20.3%3B%0A%7D%0A%0A.site-waves%5Bdata-paused%5D%20.site-waves__ribbon%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A.site-animation-controls%20%7B%0A%20%20display%3A%20grid%3B%0A%20%20gap%3A%206px%3B%0A%20%20margin-top%3A%2012px%3B%0A%7D%0A%0Adialog.site-effects-dialog%20%7B%0A%20%20box-sizing%3A%20border-box%3B%0A%20%20width%3A%20min(960px%2C%20calc(100vw%20-%2024px))%3B%0A%20%20max-height%3A%20calc(100dvh%20-%2024px)%3B%0A%20%20overflow%3A%20auto%3B%0A%20%20padding%3A%2020px%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%2018px%3B%0A%20%20background%3A%20var(--panel%2C%20%230c2037)%3B%0A%20%20color%3A%20var(--text%2C%20%23eaf4ff)%3B%0A%7D%0A%0A.site-effects-dialog%3A%3Abackdrop%20%7B%20background%3A%20%23030913aa%3B%20%7D%0A.site-effects-dialog%20h2%20%7B%20margin%3A%200%200%2012px%3B%20font-size%3A%2020px%3B%20%7D%0A.site-effects-dialog%20p%20%7B%20margin%3A%200%3B%20line-height%3A%201.8%3B%20%7D%0A.site-effects-actions%20%7B%20display%3A%20flex%3B%20justify-content%3A%20flex-end%3B%20margin-top%3A%2012px%3B%20gap%3A%2012px%3B%20align-items%3A%20center%3B%20%7D%0A%0A.site-waves%5Bhidden%5D%2C%20.site-autumn%5Bhidden%5D%2C%20.site-bubbles%5Bhidden%5D%2C%20.site-flowers%5Bhidden%5D%20%7B%0A%20%20display%3A%20none%3B%0A%7D%0A%0Abutton.site-waves-toggle%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20fit-content%3B%0A%20%20min-height%3A%2044px%3B%0A%20%20margin%3A%200%3B%0A%20%20padding%3A%208px%2016px%3B%0A%20%20font%3A%20inherit%3B%0A%20%20font-size%3A%2012px%3B%0A%20%20color%3A%20inherit%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%20999px%3B%0A%20%20background%3A%20var(--panel%2C%20%230c2037)%3B%0A%20%20cursor%3A%20pointer%3B%0A%7D%0A%0Abutton.site-waves-toggle%3Afocus-visible%20%7B%0A%20%20outline%3A%203px%20solid%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20outline-offset%3A%203px%3B%0A%7D%0A%0Abutton.site-waves-toggle%5Baria-pressed%3D%27true%27%5D%20%7B%0A%20%20border-color%3A%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20background%3A%20var(--pill%2C%20%231a3550)%3B%0A%7D%0A%0A%40keyframes%20site-wave-drift%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(0)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(-50%25)%3B%20%7D%0A%7D%0A%0A.site-autumn%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%7D%0A%0A.site-autumn__particle%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20top%3A%20-40px%3B%0A%20%20left%3A%20var(--left)%3B%0A%20%20width%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20opacity%3A%200%3B%0A%20%20animation%3A%20site-autumn-fall%20var(--duration)%20var(--delay)%20linear%20infinite%3B%0A%7D%0A%0A.site-autumn__particle%20svg%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20auto%3B%0A%20%20animation%3A%20site-autumn-flutter%205s%20var(--delay)%20ease-in-out%20infinite%20alternate%3B%0A%7D%0A%0A.site-autumn%5Bdata-paused%5D%20.site-autumn__particle%2C%0A.site-autumn%5Bdata-paused%5D%20svg%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A%40keyframes%20site-autumn-fall%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%20rotate(var(--rotation))%3B%20opacity%3A%200%3B%20%7D%0A%20%2010%25%2C%2085%25%20%7B%20opacity%3A%20.48%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(100vh%20%2B%2080px)%2C%200)%20rotate(calc(var(--rotation)%20%2B%20220deg))%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A%0A%40keyframes%20site-autumn-flutter%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(-12px)%20rotateY(-35deg)%20rotate(-15deg)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(12px)%20rotateY(40deg)%20rotate(15deg)%3B%20%7D%0A%7D%0A%0A.site-bubbles%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%20%20color%3A%20var(--accent%2C%20%238bc5ff)%3B%0A%7D%0A%0A.site-bubbles__particle%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20bottom%3A%20-50px%3B%0A%20%20left%3A%20var(--left)%3B%0A%20%20width%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20height%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20opacity%3A%200%3B%0A%20%20animation%3A%20site-bubble-rise%20var(--duration)%20var(--delay)%20linear%20infinite%3B%0A%7D%0A%0A.site-bubbles__bubble%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20100%25%3B%0A%20%20box-sizing%3A%20border-box%3B%0A%20%20border%3A%201px%20solid%20currentColor%3B%0A%20%20border-radius%3A%2050%25%3B%0A%20%20background%3A%20radial-gradient(ellipse%20at%2028%25%2024%25%2C%20%23ffffffa6%200%2C%20%23ffffffa6%204%25%2C%20transparent%2015%25)%2C%0A%20%20%20%20radial-gradient(circle%20at%2065%25%2075%25%2C%20%23ffffff18%2C%20transparent%2065%25)%3B%0A%20%20box-shadow%3A%20inset%201px%201px%204px%20%23ffffff26%3B%0A%20%20animation%3A%20site-bubble-sway%204s%20var(--delay)%20ease-in-out%20infinite%20alternate%3B%0A%7D%0A%0A.site-bubbles%5Bdata-paused%5D%20.site-bubbles__particle%2C%0A.site-bubbles%5Bdata-paused%5D%20.site-bubbles__bubble%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A%40keyframes%20site-bubble-rise%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%3B%20opacity%3A%200%3B%20%7D%0A%20%2012%25%2C%2080%25%20%7B%20opacity%3A%20.4%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(-100vh%20-%20100px)%2C%200)%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A%0A%40keyframes%20site-bubble-sway%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(-9px)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(9px)%3B%20%7D%0A%7D%0A%0A.site-flowers%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%200%3B%0A%20%20z-index%3A%201%3B%0A%20%20overflow%3A%20hidden%3B%0A%20%20pointer-events%3A%20none%3B%0A%7D%0A%0A.site-flowers__particle%20%7B%0A%20%20position%3A%20absolute%3B%0A%20%20top%3A%20-40px%3B%0A%20%20left%3A%20var(--left)%3B%0A%20%20width%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20opacity%3A%200%3B%0A%20%20animation%3A%20site-flower-fall%20var(--duration)%20var(--delay)%20linear%20infinite%3B%0A%7D%0A%0A.site-flowers__particle%20svg%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20auto%3B%0A%20%20animation%3A%20site-flower-sway%206s%20var(--delay)%20ease-in-out%20infinite%20alternate%3B%0A%7D%0A%0A.site-sakura%20.site-flowers__particle%20svg%20%7B%0A%20%20animation-name%3A%20site-autumn-flutter%3B%0A%7D%0A%0A.site-flowers%5Bdata-paused%5D%20.site-flowers__particle%2C%0A.site-flowers%5Bdata-paused%5D%20svg%20%7B%0A%20%20animation-play-state%3A%20paused%3B%0A%7D%0A%0A%40keyframes%20site-flower-fall%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%20rotate(var(--rotation))%3B%20opacity%3A%200%3B%20%7D%0A%20%2010%25%2C%2085%25%20%7B%20opacity%3A%20.55%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(100vh%20%2B%2080px)%2C%200)%20rotate(calc(var(--rotation)%20%2B%20180deg))%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A%0A%40keyframes%20site-flower-sway%20%7B%0A%20%20from%20%7B%20transform%3A%20translateX(-14px)%20rotate(-12deg)%3B%20%7D%0A%20%20to%20%7B%20transform%3A%20translateX(14px)%20rotate(12deg)%3B%20%7D%0A%7D%0A%0A%40media%20(max-width%3A%20600px)%20%7B%0A%20%20.site-waves%20%7B%20opacity%3A%20.14%3B%20%7D%0A%7D%0A%0A%40media%20(prefers-reduced-motion%3A%20reduce)%20%7B%0A%20%20.site-waves__ribbon%20%7B%20animation%3A%20none%3B%20%7D%0A%20%20.site-flowers%20%7B%20display%3A%20none%3B%20%7D%0A%20%20.site-flowers__particle%2C%20.site-flowers__particle%20svg%20%7B%20animation%3A%20none%3B%20%7D%0A%20%20.site-autumn%20%7B%20display%3A%20none%3B%20%7D%0A%20%20.site-autumn__particle%2C%20.site-autumn__particle%20svg%20%7B%20animation%3A%20none%3B%20%7D%0A%20%20.site-bubbles%20%7B%20display%3A%20none%3B%20%7D%0A%20%20.site-bubbles__particle%2C%20.site-bubbles__bubble%20%7B%20animation%3A%20none%3B%20%7D%0A%7D%0A%0A.site-effect-settings%20%7B%0A%20%20display%3A%20grid%3B%0A%20%20grid-template-columns%3A%20170px%20minmax(0%2C%201fr)%20minmax(0%2C%201fr)%20120px%3B%0A%20%20align-items%3A%20center%3B%0A%20%20gap%3A%2016px%3B%0A%20%20padding%3A%208px%2012px%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%2012px%3B%0A%7D%0A.site-effect-range%20%7B%0A%20%20display%3A%20grid%3B%0A%20%20grid-template-columns%3A%203em%20minmax(0%2C%201fr)%203.5em%3B%0A%20%20align-items%3A%20center%3B%0A%20%20gap%3A%208px%3B%0A%20%20font-size%3A%2012px%3B%0A%7D%0A.site-effect-range%20input%20%7B%20width%3A%20100%25%3B%20min-width%3A%200%3B%20margin%3A%200%3B%20accent-color%3A%20var(--accent%2C%20%238bc5ff)%3B%20%7D%0A.site-effect-range%20output%20%7B%20text-align%3A%20right%3B%20font-variant-numeric%3A%20tabular-nums%3B%20%7D%0A.site-effect-range%20input%3Afocus-visible%20%7B%20outline%3A%202px%20solid%20var(--accent%2C%20%238bc5ff)%3B%20outline-offset%3A%204px%3B%20%7D%0A.site-green%20.site-flowers__particle%20svg%20%7B%20animation-name%3A%20site-autumn-flutter%3B%20%7D%0A.site-snow%20.site-flowers__particle%20%7B%20width%3A%20calc(var(--size)%20*%20.65%20*%20var(--effect-scale%2C%201))%3B%20%7D%0A%0A.site-effect-heading%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20justify-content%3A%20space-between%3B%20gap%3A%208px%3B%20font-size%3A%2013px%3B%20%7D%0A.site-effect-heading%20button%20%7B%20min-height%3A%2032px%3B%20padding%3A%205px%2010px%3B%20flex-shrink%3A%200%3B%20%7D%0A.site-effect-settings%5Bhidden%5D%2C%20.site-effects-pagination%5Bhidden%5D%20%7B%20display%3A%20none%3B%20%7D%0A.site-effect-settings%20.site-effect-range%20%7B%20margin%3A%200%3B%20%7D%0A.site-effect-settings%20.site-effect-random%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20gap%3A%206px%3B%20margin%3A%200%3B%20font-size%3A%2012px%3B%20cursor%3A%20pointer%3B%20%7D%0A.site-effect-random%20input%20%7B%20width%3A%2016px%3B%20height%3A%2016px%3B%20margin%3A%200%3B%20accent-color%3A%20var(--accent%2C%20%238bc5ff)%3B%20%7D%0A.site-effects-toolbar%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20gap%3A%2012px%3B%20margin-top%3A%2012px%3B%20%7D%0A.site-effects-toolbar%20span%20%7B%20font-size%3A%2012px%3B%20%7D%0A.site-effects-disable-all%20%7B%20border-color%3A%20%23b86c79%3B%20background%3A%20color-mix(in%20srgb%2C%20%2362333b%2072%25%2C%20transparent)%3B%20color%3A%20%23fff1f3%3B%20%7D%0A.site-effects-disable-all%3Ahover%3Anot(%3Adisabled)%20%7B%20border-color%3A%20%23d98b98%3B%20background%3A%20%23713d46%3B%20%7D%0A.site-effects-disable-all%3Adisabled%20%7B%20opacity%3A%20.45%3B%20cursor%3A%20default%3B%20%7D%0A.site-effects-pagination%20%7B%20display%3A%20flex%3B%20align-items%3A%20center%3B%20gap%3A%2012px%3B%20margin-right%3A%20auto%3B%20%7D%0A.site-effects-pagination%20button%3Adisabled%20%7B%20opacity%3A%20.4%3B%20cursor%3A%20default%3B%20%7D%0A.site-illustration%20.site-flowers__particle%20%7B%20top%3A%20-220px%3B%20opacity%3A%20.7%3B%20animation-name%3A%20site-illustration-fall%3B%20%7D%0A.site-illustration%20img%20%7B%20display%3A%20block%3B%20width%3A%20100%25%3B%20height%3A%20auto%3B%20%7D%0A%40keyframes%20site-illustration-fall%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%200%2C%200)%20rotate(-10deg)%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20calc(100vh%20%2B%20440px)%2C%200)%20rotate(18deg)%3B%20%7D%0A%7D%0A%40media%20(max-width%3A%20800px)%20%7B%0A%20%20.site-effect-settings%20%7B%20grid-template-columns%3A%20140px%20minmax(0%2C%201fr)%20minmax(0%2C%201fr)%3B%20gap%3A%206px%2012px%3B%20%7D%0A%20%20.site-effect-random%20%7B%20grid-column%3A%201%3B%20grid-row%3A%202%3B%20%7D%0A%20%20.site-effect-range%20%7B%20grid-template-columns%3A%201fr%203.5em%3B%20%7D%0A%20%20.site-effect-range%20input%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20grid-row%3A%202%3B%20%7D%0A%20%20.site-effect-range%20output%20%7B%20grid-column%3A%202%3B%20grid-row%3A%201%3B%20%7D%0A%7D%0A%40media%20(max-width%3A%20640px)%20%7B%0A%20%20dialog.site-effects-dialog%20%7B%20padding%3A%2014px%3B%20%7D%0A%20%20.site-effects-dialog%20h2%20%7B%20margin-bottom%3A%206px%3B%20%7D%0A%20%20.site-effects-dialog%20p%20%7B%20font-size%3A%2012px%3B%20line-height%3A%201.5%3B%20%7D%0A%20%20.site-effects-toolbar%20%7B%20flex-wrap%3A%20wrap%3B%20gap%3A%204px%3B%20%7D%0A%20%20.site-effects-toolbar%20span%20%7B%20flex-basis%3A%20100%25%3B%20%7D%0A%20%20.site-effect-settings%20%7B%20grid-template-columns%3A%20minmax(0%2C%201fr)%20minmax(0%2C%201fr)%3B%20padding%3A%208px%3B%20%7D%0A%20%20.site-effect-heading%20%7B%20grid-column%3A%201%3B%20%7D%0A%20%20.site-effect-settings%20.site-effect-random%20%7B%20grid-column%3A%202%3B%20grid-row%3A%201%3B%20justify-self%3A%20end%3B%20%7D%0A%20%20.site-effect-range%20%7B%20grid-row%3A%202%3B%20gap%3A%204px%3B%20%7D%0A%7D%0A%0A.site-ripples%20%7B%20color%3A%20%2399cbd3%3B%20%7D%0A.site-ripples%20.site-flowers__particle%20%7B%0A%20%20top%3A%20var(--top)%3B%0A%20%20animation-name%3A%20site-ripple-expand%3B%0A%7D%0A.site-ripples%20.site-flowers__particle%20svg%20%7B%20animation%3A%20none%3B%20%7D%0A%40keyframes%20site-ripple-expand%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate(-50%25%2C%20-50%25)%20scale(.12)%3B%20opacity%3A%200%3B%20%7D%0A%20%2018%25%20%7B%20opacity%3A%20.5%3B%20%7D%0A%20%2085%25%2C%20100%25%20%7B%20transform%3A%20translate(-50%25%2C%20-50%25)%20scale(1)%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A.site-light%20%7B%20color%3A%20var(--light-color%2C%20%23f4d59a)%3B%20%7D%0A.site-light%20.site-flowers__particle%20%7B%0A%20%20top%3A%20var(--top)%3B%0A%20%20height%3A%20calc(var(--size)%20*%20var(--effect-scale%2C%201))%3B%0A%20%20animation-name%3A%20site-light-float%3B%0A%7D%0A.site-light__glow%20%7B%0A%20%20display%3A%20block%3B%0A%20%20width%3A%20100%25%3B%0A%20%20height%3A%20100%25%3B%0A%20%20border-radius%3A%2050%25%3B%0A%20%20background%3A%20radial-gradient(circle%2C%20%23fff9eb%200%25%2C%20currentColor%2015%25%2C%20transparent%2070%25)%3B%0A%7D%0A%40keyframes%20site-light-float%20%7B%0A%20%200%25%20%7B%20transform%3A%20translate3d(0%2C%2050px%2C%200)%20scale(.6)%3B%20opacity%3A%200%3B%20%7D%0A%20%2025%25%20%7B%20opacity%3A%20.55%3B%20%7D%0A%20%2065%25%20%7B%20opacity%3A%20.3%3B%20%7D%0A%20%20100%25%20%7B%20transform%3A%20translate3d(var(--drift)%2C%20-160px%2C%200)%20scale(1.1)%3B%20opacity%3A%200%3B%20%7D%0A%7D%0A.site-effect-color%20%7B%0A%20%20grid-column%3A%201%20%2F%20-1%3B%0A%20%20display%3A%20flex%3B%0A%20%20align-items%3A%20center%3B%0A%20%20gap%3A%2012px%3B%0A%20%20margin%3A%200%3B%0A%20%20font-size%3A%2012px%3B%0A%7D%0A.site-effect-color%20input%20%7B%0A%20%20width%3A%2064px%3B%0A%20%20height%3A%2036px%3B%0A%20%20padding%3A%203px%3B%0A%20%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%0A%20%20border-radius%3A%208px%3B%0A%20%20background%3A%20var(--panel%2C%20%230c2037)%3B%0A%20%20cursor%3A%20pointer%3B%0A%7D%0A.site-effect-color%20input%3Afocus-visible%20%7B%0A%20%20outline%3A%202px%20solid%20var(--accent%2C%20%238bc5ff)%3B%0A%20%20outline-offset%3A%203px%3B%0A%7D%0A%0A.site-effects-files%20%7B%20flex-wrap%3A%20wrap%3B%20%7D%0A.site-effects-files%20%5Brole%3D%22status%22%5D%20%7B%20flex-basis%3A%20100%25%3B%20line-height%3A%201.6%3B%20%7D%0A%0A.site-spectrum%20%7B%0A%20%20position%3A%20fixed%3B%0A%20%20inset%3A%20auto%203vw%200%3B%0A%20%20height%3A%20min(32vh%2C%20260px)%3B%0A%20%20display%3A%20flex%3B%0A%20%20align-items%3A%20flex-end%3B%0A%20%20gap%3A%20clamp(2px%2C%20.4vw%2C%207px)%3B%0A%20%20z-index%3A%201%3B%0A%20%20pointer-events%3A%20none%3B%0A%20%20opacity%3A%20.4%3B%0A%20%20transform%3A%20scaleY(var(--effect-scale%2C%201))%3B%0A%20%20transform-origin%3A%20bottom%3B%0A%7D%0A.site-spectrum%5Bhidden%5D%20%7B%20display%3A%20none%3B%20%7D%0A.site-spectrum%20%3E%20span%20%7B%0A%20%20flex%3A%201%3B%0A%20%20height%3A%20100%25%3B%0A%20%20min-width%3A%200%3B%0A%20%20border-radius%3A%203px%203px%200%200%3B%0A%20%20background%3A%20linear-gradient(to%20top%2C%20transparent%2C%20var(--spectrum-color%2C%20var(--accent%2C%20%238bc5ff)))%3B%0A%20%20transform%3A%20scaleY(0)%3B%0A%20%20transform-origin%3A%20bottom%3B%0A%7D%0A.site-spectrum-connection%20%7B%0A%20%20grid-column%3A%201%20%2F%20-1%3B%0A%20%20display%3A%20flex%3B%0A%20%20align-items%3A%20center%3B%0A%20%20flex-wrap%3A%20wrap%3B%0A%20%20gap%3A%208px%2016px%3B%0A%20%20font-size%3A%2012px%3B%0A%20%20line-height%3A%201.6%3B%0A%7D%0A.site-spectrum-connection%20span%20%7B%20flex%3A%201%201%20240px%3B%20%7D%0A%0A.site-spectrum-colors%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20min-width%3A%200%3B%20font-size%3A%2012px%3B%20%7D%0A.site-spectrum-colors%20summary%20%7B%20cursor%3A%20pointer%3B%20padding%3A%208px%200%3B%20%7D%0A.site-spectrum-colors%20p%20%7B%20line-height%3A%201.6%3B%20opacity%3A%20.8%3B%20%7D%0A.site-spectrum-color-grid%20%7B%20display%3A%20grid%3B%20grid-template-columns%3A%20repeat(auto-fit%2C%20minmax(210px%2C%201fr))%3B%20gap%3A%208px%3B%20max-height%3A%20260px%3B%20overflow-y%3A%20auto%3B%20margin-top%3A%2012px%3B%20padding%3A%204px%3B%20%7D%0A.site-spectrum-color-grid%20.site-effect-color%20%7B%20grid-column%3A%20auto%3B%20justify-content%3A%20space-between%3B%20%7D%0A.site-spectrum-color-grid%20.site-effect-color%5Bhidden%5D%20%7B%20display%3A%20none%3B%20%7D%0A.site-spectrum-color-grid%20input%20%7B%20flex-shrink%3A%200%3B%20width%3A%2044px%3B%20%7D%0A.site-spectrum-color-grid%20input%3Adisabled%20%7B%20opacity%3A%20.45%3B%20cursor%3A%20default%3B%20%7D%0A%0A%2F*%20Scene%20(0)%2C%20background%20effects%20(1)%2C%20application%20UI%20(2).%20*%2F%0A.site-spectrum%20%7B%20opacity%3A%20.28%3B%20%7D%0A.site-spectrum-shape%20%7B%20display%3A%20none%3B%20width%3A%20100%25%3B%20height%3A%20100%25%3B%20overflow%3A%20visible%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D%27rainbow%27%5D%20%3E%20span%2C%0A.site-spectrum%5Bdata-mode%3D%27ring%27%5D%20%3E%20span%20%7B%20visibility%3A%20hidden%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D%27rainbow%27%5D%20.site-spectrum-shape%2C%0A.site-spectrum%5Bdata-mode%3D%27ring%27%5D%20.site-spectrum-shape%20%7B%20display%3A%20block%3B%20position%3A%20absolute%3B%20inset%3A%200%3B%20%7D%0A.site-spectrum-grid%20%7B%20fill%3A%20none%3B%20stroke%3A%20currentColor%3B%20stroke-width%3A%201%3B%20opacity%3A%20.25%3B%20%7D%0A.site-spectrum-area%20%7B%20fill%3A%20url(%23spectrum-rainbow)%3B%20stroke%3A%20url(%23spectrum-rainbow)%3B%20stroke-width%3A%202%3B%20%7D%0A.site-spectrum-ring%2C%0A.site-spectrum-spokes%20%7B%20display%3A%20none%3B%20fill%3A%20none%3B%20stroke%3A%20var(--spectrum-ring-color%2C%20%23d0edf0)%3B%20%7D%0A.site-spectrum-ring%20%7B%20stroke-width%3A%20.55%3B%20opacity%3A%20.65%3B%20%7D%0A.site-spectrum-spokes%20%7B%20stroke-width%3A%201.35%3B%20stroke-linecap%3A%20round%3B%20opacity%3A%20.9%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D%27ring%27%5D%20%7B%0A%20%20inset%3A%200%3B%0A%20%20margin%3A%20auto%3B%0A%20%20width%3A%20min(62vw%2C%2048vh)%3B%0A%20%20height%3A%20min(62vw%2C%2048vh)%3B%0A%20%20transform%3A%20scale(var(--effect-scale%2C%201))%3B%0A%20%20transform-origin%3A%20center%3B%0A%7D%0A.site-spectrum%5Bdata-mode%3D%27ring%27%5D%20.site-spectrum-ring%2C%0A.site-spectrum%5Bdata-mode%3D%27ring%27%5D%20.site-spectrum-spokes%20%7B%20display%3A%20block%3B%20%7D%0A.site-spectrum%5Bdata-mode%3D%27ring%27%5D%20.site-spectrum-area%2C%0A.site-spectrum%5Bdata-mode%3D%27ring%27%5D%20.site-spectrum-grid%20%7B%20display%3A%20none%3B%20%7D%0A.site-spectrum-mode%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20display%3A%20flex%3B%20flex-wrap%3A%20wrap%3B%20align-items%3A%20center%3B%20gap%3A%208px%2012px%3B%20font-size%3A%2012px%3B%20%7D%0A.site-spectrum-mode%20select%20%7B%20max-width%3A%20100%25%3B%20min-height%3A%2036px%3B%20font%3A%20inherit%3B%20color%3A%20inherit%3B%20background%3A%20var(--panel%2C%20%230c2037)%3B%20border%3A%201px%20solid%20var(--border%2C%20%235785b3)%3B%20border-radius%3A%208px%3B%20padding%3A%206px%2010px%3B%20%7D%0A.site-spectrum-mode%20span%20%7B%20flex-basis%3A%20100%25%3B%20line-height%3A%201.6%3B%20opacity%3A%20.8%3B%20%7D%0A.site-spectrum-mode%20select%3Afocus-visible%20%7B%20outline%3A%202px%20solid%20var(--accent%2C%20%238bc5ff)%3B%20outline-offset%3A%203px%3B%20%7D%0A%0A.site-spectrum-settings%20.site-effect-heading%20%7B%20grid-column%3A%201%20%2F%20-1%3B%20justify-content%3A%20flex-start%3B%20flex-wrap%3A%20wrap%3B%20%7D%0A%40media%20(max-width%3A%20640px)%20%7B%0A%20%20.site-spectrum-settings%20.site-effect-random%20%7B%20grid-row%3A%20auto%3B%20%7D%0A%7D%0A', document.baseURI).href;
     doc.head.append(css);
     const style = doc.createElement('style');
     style.textContent = `
@@ -11297,7 +11366,14 @@ function mergeEnvironment(data, current, amountLimits) {
   compact.addEventListener('change', showPage);
   shortScreen.addEventListener('change', showPage);
   showPage();
-  document.addEventListener('visibilitychange', update);
+  // Screen capture and floating windows can make Chrome's occlusion state flap between hidden and
+  // visible; pausing/resuming every layer on each flip restarts compositor animations and flashes.
+  let effectsHiddenTimer = 0;
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(effectsHiddenTimer);
+    if (document.hidden) effectsHiddenTimer = setTimeout(() => { if (document.hidden) update(); }, 1500);
+    else update();
+  });
   update();
   const colorButton = document.querySelector('#colorButton');
   if (colorButton) {
@@ -11516,4 +11592,583 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()}
 refresh();watch(10000);
 window.addEventListener('pagehide',()=>stop());
 })();
-</script></body></html>
+</script><style data-source="render-stability.css">
+/* OBS / screen sharing / floating windows compete for GPU memory. The wave effect used three
+   composited SVG layers at 200% viewport width (hundreds of MB on Retina), so Chrome evicted
+   UI tiles under pressure and the fixed background flashed through. Waves now draw into one
+   viewport-sized canvas; the SVGs stay in the DOM as the settings source (and for the mirrored
+   REALITY window, whose clones carry data-pon-background). */
+.site-waves:not([data-pon-background]) > svg { display: none !important; }
+.site-waves > canvas.site-waves__canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.site-waves[data-pon-background] > canvas.site-waves__canvas { display: none; }
+/* Isolate effect layers so their animation never invalidates the controls above them. */
+.site-waves, .site-autumn, .site-bubbles, .site-flowers { contain: strict; }
+</style>
+<script data-source="render-stability.js">
+(() => {
+  const overlay = document.querySelector('body > .site-waves');
+  if (!overlay) return;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'site-waves__canvas';
+  canvas.setAttribute('aria-hidden', 'true');
+  overlay.prepend(canvas);
+  const ctx = canvas.getContext('2d', { alpha: true, desynchronized: false });
+  if (!ctx || typeof Path2D !== 'function' || typeof DOMMatrix !== 'function') {
+    canvas.remove();
+    overlay.querySelectorAll(':scope > svg').forEach(svg => svg.style.setProperty('display', 'block', 'important'));
+    return;
+  }
+  // Same drift as site-waves.css: duration (s), direction, opacity per ribbon.
+  const RIBBONS = [{ duration: 32, reverse: false, alpha: 1 }, { duration: 46, reverse: true, alpha: .55 }, { duration: 58, reverse: false, alpha: .3 }];
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const DPR_CAP = 1; // Faint 20%-opacity lines don't need Retina density; keeps the buffer ~8 MB.
+  let width = 0, height = 0, dpr = 1, cache = null, signature = '', color = '', colorCheck = 0;
+  let frame = 0, clock = 0, lastTime = 0, lastDraw = -Infinity;
+
+  const ribbons = () => [...overlay.querySelectorAll(':scope > svg')];
+  function currentSignature() {
+    const scale = overlay.style.getPropertyValue('--effect-scale') || '1';
+    const visible = ribbons().map(svg => [...svg.querySelectorAll('path')].map(p => p.style.display === 'none' ? 0 : 1).join('')).join('|');
+    return `${width}x${height}@${dpr}:${scale}:${visible}`;
+  }
+  function rebuild() {
+    signature = currentSignature();
+    const scale = Number(overlay.style.getPropertyValue('--effect-scale')) || 1;
+    // viewBox 2880x1000 stretched to 200% width; `scale: 1 s` around the vertical center.
+    const matrix = new DOMMatrix([2 * width / 2880, 0, 0, height * scale / 1000, 0, height * (1 - scale) / 2]);
+    cache = ribbons().map((svg, index) => {
+      const thick = new Path2D(), thin = new Path2D();
+      svg.querySelectorAll('path').forEach(path => {
+        if (path.style.display === 'none') return;
+        const target = path.getAttribute('stroke-width') === '1.5' ? thick : thin;
+        target.addPath(new Path2D(path.getAttribute('d') || ''), matrix);
+      });
+      return { ...RIBBONS[index] || RIBBONS[0], thick, thin };
+    });
+  }
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+    width = Math.max(1, window.innerWidth);
+    height = Math.max(1, window.innerHeight);
+    const w = Math.round(width * dpr), h = Math.round(height * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  }
+  function draw() {
+    if (!cache || currentSignature() !== signature) rebuild();
+    if (!color || ++colorCheck >= 30) { colorCheck = 0; color = getComputedStyle(overlay).color || '#8bc5ff'; }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = color;
+    const still = reducedMotion.matches;
+    for (const ribbon of cache) {
+      const progress = still ? 0 : (clock / ribbon.duration) % 1;
+      const offset = -(ribbon.reverse ? 1 - progress : progress) * width;
+      ctx.setTransform(dpr, 0, 0, dpr, offset * dpr, 0);
+      ctx.globalAlpha = ribbon.alpha;
+      ctx.lineWidth = 1.5; ctx.stroke(ribbon.thick);
+      ctx.lineWidth = .7; ctx.stroke(ribbon.thin);
+    }
+    ctx.globalAlpha = 1;
+  }
+  const running = () => !overlay.hidden && !overlay.hasAttribute('data-paused') && !document.hidden;
+  function tick(time) {
+    frame = 0;
+    if (!running()) { lastTime = 0; return; }
+    if (lastTime) clock += Math.min(0.25, (time - lastTime) / 1000);
+    lastTime = time;
+    // ~30 fps is plenty for a 32 s drift and halves the per-frame cost.
+    if (time - lastDraw >= 33) { lastDraw = time; draw(); }
+    if (!reducedMotion.matches) frame = requestAnimationFrame(tick);
+  }
+  function schedule() {
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    lastTime = 0;
+    if (overlay.hidden) return;
+    if (!running() || reducedMotion.matches) { draw(); return; }
+    frame = requestAnimationFrame(tick);
+  }
+  let resizeTimer = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { resize(); cache = null; if (!overlay.hidden) draw(); }, 100);
+  });
+  new MutationObserver(schedule).observe(overlay, { attributes: true, attributeFilter: ['hidden', 'data-paused', 'style', 'class'] });
+  ribbons().forEach(svg => new MutationObserver(() => { cache = null; if (!running() && !overlay.hidden) draw(); })
+    .observe(svg, { subtree: true, attributes: true, attributeFilter: ['style'] }));
+  document.addEventListener('visibilitychange', schedule);
+  reducedMotion.addEventListener?.('change', schedule);
+  resize();
+  schedule();
+})();
+</script>
+<style data-source="admin-only-ui.css">
+html:not(.pon-admin-session) .bgm-pattern-pitch-settings { display: none !important; }
+#adminButton.is-admin-mode { box-shadow: 0 0 0 2px var(--accent, #8bc5ff) inset; }
+#adminButton.is-admin-mode::before { content: '●'; margin-right: 6px; color: #67e8ab; font-size: 10px; vertical-align: 1px; }
+</style>
+<script data-source="admin-only-ui.js">
+(() => {
+  const controls = document.getElementById('adminControls');
+  if (!controls) return;
+  const row = document.createElement('p');
+  row.className = 'admin-session-row';
+  const logout = document.createElement('button');
+  logout.type = 'button';
+  logout.textContent = '管理者ログアウト';
+  const note = document.createElement('small');
+  note.textContent = ' 管理者モードを終了します。管理者モード中だけ「パターン設定 · 音程・リバーブ」が表示されます（再読み込みでも終了）。';
+  logout.addEventListener('click', () => {
+    if (window.PonAdmin?.logout) window.PonAdmin.logout();
+    else { document.documentElement.classList.remove('pon-admin-session'); document.getElementById('adminSettings')?.close(); }
+  });
+  row.append(logout, note);
+  controls.append(row);
+})();
+</script>
+<style data-source="mic-input.css">
+/* Same look as the PAD effects panel (.bgm-pitch.pad-effects), scoped to the mic dialog. */
+#micInputSettings{width:min(760px,94vw)}
+#micInputSettings .mic-io{display:grid;grid-template-columns:110px minmax(0,1fr);gap:6px 12px;align-items:center;margin:10px 0}
+#micInputSettings .mic-io select{max-width:100%}
+#micInputSettings .mic-toggles{display:flex;flex-wrap:wrap;gap:6px 16px;margin:6px 0}
+#micInputSettings .mic-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+#micMeter{display:block;width:100%;height:8px;border-radius:4px;background:#0006;overflow:hidden}
+#micMeter span{display:block;height:100%;width:0;background:linear-gradient(90deg,#4fd18b,#f6d365 75%,#ff6b6b)}
+#micInputSettings .pad-effects{margin-top:8px;padding:10px;border-radius:8px}
+#micInputSettings .pad-effects label{display:block;margin:4px 0 0}
+#micInputSettings .pad-effects legend label{display:inline;margin:0}
+#micInputSettings .pad-effects output{float:right;font:12px ui-monospace,monospace;color:var(--muted)}
+#micInputSettings .pad-effects [role=status]{font-size:11px;line-height:1.4;margin:6px 0 0}
+#micInputSettings .mic-hint{margin:2px 0 0;font-size:11px;line-height:1.4;color:var(--muted)}
+#micInputSettings .pad-effects .mic-wide{grid-column:1/-1}
+#micInputSettings .mic-eq-bands{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#micInputSettings.mic-drawer{position:fixed;inset:12px 12px 12px auto;margin:0;width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;z-index:2147483647;box-shadow:0 20px 70px #000a}
+#micInputSettings.mic-drawer .pad-effects-grid{grid-template-columns:1fr}
+#micInputSettings.mic-drawer .mic-eq-bands{grid-template-columns:1fr}
+@media(max-width:560px){#micInputSettings .mic-eq-bands{grid-template-columns:1fr}#micInputSettings .mic-io{grid-template-columns:1fr}}
+</style>
+<script data-source="mic-input.js">
+// Mic input with an independent effect chain. It never touches PAD/BGM routing.
+(() => {
+  const actions = document.getElementById('adminSettingsActions');
+  if (!actions) return;
+  const open = document.createElement('button');
+  open.type = 'button'; open.id = 'micButton'; open.textContent = 'マイク入力・エフェクト';
+  open.setAttribute('aria-haspopup', 'dialog'); open.setAttribute('aria-controls', 'micInputSettings');
+  actions.append(open);
+
+  // High-quality stereo pitch shifter: STFT phase vocoder (2048-point, 8x overlap), each channel
+  // processed independently so the stereo image is kept. Loaded from a Blob so it needs no file.
+  const PITCH_WORKLET = `
+class PonMicPitch extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [{ name: 'semitones', defaultValue: 0, minValue: -12, maxValue: 12, automationRate: 'k-rate' }]; }
+  constructor() {
+    super();
+    this.N = 2048; this.os = 8; this.hop = this.N / this.os; this.latency = this.N - this.hop;
+    const N = this.N;
+    this.win = new Float32Array(N); for (let i = 0; i < N; i++) this.win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+    this.rev = new Uint32Array(N); const bits = Math.log2(N); for (let i = 0; i < N; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); this.rev[i] = r; }
+    this.cos = new Float32Array(N / 2); this.sin = new Float32Array(N / 2); for (let i = 0; i < N / 2; i++) { this.cos[i] = Math.cos(2 * Math.PI * i / N); this.sin[i] = -Math.sin(2 * Math.PI * i / N); }
+    this.ch = [0, 1].map(() => ({ inF: new Float32Array(N), outF: new Float32Array(N), acc: new Float32Array(2 * N), last: new Float32Array(N / 2 + 1), sum: new Float32Array(N / 2 + 1), re: new Float32Array(N), im: new Float32Array(N), mag: new Float32Array(N / 2 + 1), frq: new Float32Array(N / 2 + 1), smag: new Float32Array(N / 2 + 1), sfrq: new Float32Array(N / 2 + 1), rover: this.latency }));
+    this.mix = 0; this.ratio = 1;
+  }
+  fft(re, im, inverse) {
+    const N = this.N, rev = this.rev;
+    for (let i = 0; i < N; i++) { const j = rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (let size = 2; size <= N; size <<= 1) {
+      const half = size >> 1, step = N / size;
+      for (let i = 0; i < N; i += size) for (let j = 0, k = 0; j < half; j++, k += step) {
+        const wr = this.cos[k], wi = inverse ? -this.sin[k] : this.sin[k];
+        const a = i + j, b = a + half, tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+      }
+    }
+  }
+  frame(c, ratio) {
+    const N = this.N, half = N / 2, os = this.os, hop = this.hop, expct = 2 * Math.PI * hop / N, win = this.win;
+    const { re, im, mag, frq, smag, sfrq, last, sum } = c;
+    for (let k = 0; k < N; k++) { re[k] = c.inF[k] * win[k]; im[k] = 0; }
+    this.fft(re, im, false);
+    for (let k = 0; k <= half; k++) {
+      const m = 2 * Math.hypot(re[k], im[k]), ph = Math.atan2(im[k], re[k]);
+      let d = ph - last[k]; last[k] = ph; d -= k * expct;
+      let qpd = Math.trunc(d / Math.PI); qpd += qpd >= 0 ? (qpd & 1) : -(qpd & 1); d -= Math.PI * qpd;
+      mag[k] = m; frq[k] = k + d * os / (2 * Math.PI);
+    }
+    smag.fill(0); sfrq.fill(0);
+    for (let k = 0; k <= half; k++) { const j = Math.round(k * ratio); if (j <= half) { smag[j] += mag[k]; sfrq[j] = frq[k] * ratio; } }
+    for (let k = 0; k <= half; k++) {
+      let d = sfrq[k] - k; d = 2 * Math.PI * d / os; d += k * expct; sum[k] += d;
+      re[k] = smag[k] * Math.cos(sum[k]); im[k] = smag[k] * Math.sin(sum[k]);
+    }
+    for (let k = half + 1; k < N; k++) { re[k] = 0; im[k] = 0; }
+    this.fft(re, im, true);
+    const g = 2 / (half * os);
+    for (let k = 0; k < N; k++) c.acc[k] += win[k] * re[k] * g;
+    for (let k = 0; k < hop; k++) c.outF[k] = c.acc[k];
+    c.acc.copyWithin(0, hop, hop + N); c.acc.fill(0, N, 2 * N);
+    c.inF.copyWithin(0, hop, N);
+  }
+  process(inputs, outputs, params) {
+    const input = inputs[0], output = outputs[0], key = params.semitones[0];
+    const target = 2 ** (key / 12);
+    for (let ch = 0; ch < output.length && ch < 2; ch++) {
+      const src = input[ch] || input[0], dst = output[ch], c = this.ch[ch];
+      if (!src) { dst.fill(0); continue; }
+      let mix = this.mix;
+      for (let i = 0; i < dst.length; i++) {
+        mix += ((key === 0 ? 0 : 1) - mix) * 0.0015;
+        c.inF[c.rover] = src[i];
+        const wet = c.outF[c.rover - this.latency];
+        if (++c.rover >= this.N) { c.rover = this.latency; this.frame(c, ch === 0 ? (this.ratio = target) : this.ratio); }
+        dst[i] = src[i] * (1 - mix) + wet * mix;
+      }
+      if (ch === output.length - 1 || ch === 1) this.mix = mix;
+    }
+    return true;
+  }
+}
+registerProcessor('pon-mic-pitch', PonMicPitch);`;
+
+  const dialog = document.createElement('dialog');
+  dialog.id = 'micInputSettings';
+  const range = (id, label, min, max, step, value) =>
+    `<label for="mic_${id}">${label} <output id="mic_${id}_out" for="mic_${id}"></output></label><input id="mic_${id}" data-mic="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}">`;
+  dialog.innerHTML = `<h2>マイク入力・エフェクト</h2>
+    <p class="hint">マイクの音にエフェクトをかけて出力します。スピーカー使用時はハウリングに注意し、ヘッドホンで確認してください。設定はこのページを開いている間だけ有効です。</p>
+    <div class="mic-io"><label for="micDevice">入力デバイス</label><select id="micDevice"><option value="">既定のマイク</option></select>
+    <label for="micOutput">出力デバイス</label><select id="micOutput"><option value="">システム標準出力</option></select></div>
+    <div class="mic-toggles">
+      <label><input type="checkbox" id="micNoise"> ノイズ抑制</label>
+      <label><input type="checkbox" id="micEcho"> エコーキャンセル</label>
+      <label><input type="checkbox" id="micAgc"> 自動ゲイン</label>
+      <label><input type="checkbox" id="micMonitor" checked> 出力する（モニター）</label>
+    </div>
+    <div class="mic-actions"><button type="button" id="micStart" class="primary">マイクを開始</button><button type="button" id="micStop" disabled>停止</button></div>
+    <div id="micMeter" aria-hidden="true"><span></span></div>
+    <section class="bgm-pitch pad-effects" aria-labelledby="micEffectsHeading">
+      <h4 id="micEffectsHeading">マイクエフェクト</h4>
+      <div class="pad-effects-grid">
+        <fieldset class="mic-wide"><legend><label><input id="micEqOn" data-fx="eq" type="checkbox" checked> EQ（ローカット＋3バンド）</label></legend>
+          ${range('hpf', 'ローカット', 20, 400, 5, 80)}
+          <div class="mic-eq-bands">
+            <div>${range('low', 'LOW 200 Hz', -12, 12, 0.5, 0)}</div>
+            <div>${range('mid', 'MID 1.5 kHz', -12, 12, 0.5, 0)}</div>
+            <div>${range('high', 'HIGH 6 kHz', -12, 12, 0.5, 0)}</div>
+          </div>
+        </fieldset>
+        <fieldset><legend><label><input id="micCompOn" data-fx="comp" type="checkbox" checked> コンプレッサー</label></legend>
+          ${range('comp', 'スレッショルド', -60, 0, 1, -24)}
+          ${range('ratio', 'レシオ', 1, 20, 0.5, 4)}
+        </fieldset>
+        <fieldset><legend><label><input id="micSpeakerOn" data-fx="speaker" type="checkbox"> スピーカーシミュレーター</label></legend>
+          <label for="micSpeaker">機器 <select id="micSpeaker"></select></label>
+          ${range('speakerMix', '効果の量', 0, 100, 1, 100)}
+          <p class="mic-hint">いろいろな機器のスピーカーから鳴っているような音にします（帯域・共振・歪みを再現）。</p>
+        </fieldset>
+        <fieldset><legend><label><input id="micPitchOn" data-fx="pitch" type="checkbox" checked> 音程（ステレオ・高音質）</label></legend>
+          ${range('pitch', '音程（−12〜＋12半音）', -12, 12, 1, 0)}
+          <p class="mic-hint">位相ボコーダー方式でL/Rを個別に処理します。0半音のときは原音のまま通します（遅延なし）。</p>
+        </fieldset>
+        <fieldset><legend><label><input id="micReverbOn" data-fx="reverb" type="checkbox"> Reverb（リバーブ）</label></legend>
+          <label for="micReverbType">Type <select id="micReverbType"><option value="room">Room</option><option value="hall" selected>Hall</option><option value="plate">Plate</option></select></label>
+          ${range('reverbMix', 'リバーブ量', 0, 100, 1, 25)}
+        </fieldset>
+        <fieldset><legend><label><input id="micDelayOn" data-fx="delay" type="checkbox"> Delay（ディレイ）</label></legend>
+          ${range('delayTime', '遅延時間', 20, 1000, 10, 250)}
+          ${range('delayFb', 'フィードバック', 0, 90, 1, 30)}
+          ${range('delayMix', 'ディレイ量', 0, 100, 1, 25)}
+        </fieldset>
+        <fieldset class="mic-wide"><legend>GAIN / 出力 / リミッター</legend>
+          ${range('inGain', '入力GAIN', -24, 24, 0.5, 0)}
+          ${range('out', '出力音量', -60, 6, 0.5, 0)}
+          <label><input id="micLimiterOn" data-fx="limiter" type="checkbox"> リミッター</label>
+          ${range('ceiling', '上限', -24, 0, 0.5, -1)}
+        </fieldset>
+      </div><button id="micReset" type="button">エフェクトをリセット</button>
+      <p id="micStatus" role="status" aria-live="polite"></p>
+    </section>
+    <div class="mic-actions" style="justify-content:flex-end"><button type="button" id="micClose">閉じる</button></div>`;
+  document.body.append(dialog);
+  const q = s => dialog.querySelector(s);
+  const ranges = Object.fromEntries([...dialog.querySelectorAll('[data-mic]')].map(r => [r.dataset.mic, r]));
+  const fx = Object.fromEntries([...dialog.querySelectorAll('[data-fx]')].map(c => [c.dataset.fx, c]));
+  const UNITS = { hpf: ' Hz', low: ' dB', mid: ' dB', high: ' dB', comp: ' dB', ratio: ':1', pitch: ' 半音', delayTime: ' ms', delayFb: '%', delayMix: '%', reverbMix: '%', speakerMix: '%', inGain: ' dB', out: ' dB', ceiling: ' dB' };
+  const defaults = Object.fromEntries(Object.entries(ranges).map(([k, r]) => [k, r.value]));
+  const fxDefaults = Object.fromEntries(Object.entries(fx).map(([k, c]) => [k, c.checked]));
+  // Speaker/device simulator presets: band limits, cabinet resonance, cone distortion, mono.
+  const SPEAKERS = {
+    phone: ['スマホ', 280, 7000, 2500, 5, 0.12, true], landline: ['電話（固定）', 300, 3400, 1500, 4, 0.3, true],
+    walkie: ['トランシーバー', 500, 2800, 1800, 7, 0.75, true], radio: ['AMラジオ', 200, 4500, 1000, 3, 0.25, true],
+    boombox: ['ラジカセ', 120, 8000, 900, 3, 0.15, false], tv: ['テレビ', 150, 10000, 3000, 3, 0.05, false],
+    laptop: ['ノートPC', 450, 12000, 4000, 5, 0.06, false], smartspeaker: ['スマートスピーカー', 90, 9000, 200, 4, 0.05, true],
+    megaphone: ['メガホン・拡声器', 650, 4000, 2000, 9, 0.85, true], pa: ['館内放送', 250, 5000, 1200, 4, 0.2, true],
+    vinyl: ['古いレコード', 100, 5000, 800, 2, 0.2, false], toy: ['おもちゃ', 800, 5000, 3000, 8, 0.6, true],
+  };
+  q('#micSpeaker').innerHTML = Object.entries(SPEAKERS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('');
+  const curves = new Map();
+  const curve = drive => {
+    const key = drive.toFixed(2);
+    if (!curves.has(key)) { const k = 1 + drive * 40, c = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; c[i] = Math.tanh(k * x) / Math.tanh(k); } curves.set(key, c); }
+    return curves.get(key);
+  };
+  const CLIP_CURVE = (() => { const c = new Float32Array(2049); for (let i = 0; i < 2049; i++) { const x = i / 1024 - 1, a = Math.abs(x); c[i] = Math.sign(x) * (a < 0.8 ? a : 0.8 + 0.2 * Math.tanh((a - 0.8) / 0.2)); } return c; })();
+  const val = id => Number(ranges[id].value);
+  const db = v => Math.pow(10, v / 20);
+  const status = text => { q('#micStatus').textContent = text; };
+
+  let ctx = null, stream = null, nodes = null, meterFrame = 0, starting = false, workletUrl = null;
+
+  function impulse(context, type) {
+    const seconds = { room: 0.8, hall: 2.6, plate: 1.6 }[type] || 2.6;
+    const decay = { room: 3.5, hall: 2.2, plate: 2.8 }[type] || 2.2;
+    const length = Math.round(context.sampleRate * seconds);
+    const buffer = context.createBuffer(2, length, context.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const data = buffer.getChannelData(c);
+      for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay) * (type === 'plate' ? 0.8 : 1);
+    }
+    return buffer;
+  }
+  function apply() {
+    for (const [id, r] of Object.entries(ranges)) {
+      const v = Number(r.value);
+      q(`#mic_${id}_out`).value = (id === 'pitch' && v > 0 ? '+' : '') + v + UNITS[id];
+      const group = id === 'ceiling' ? fx.limiter : ['inGain', 'out'].includes(id) ? null : r.closest('fieldset')?.querySelector('[data-fx]');
+      r.disabled = (group && !group.checked) || (id === 'pitch' && nodes && !nodes.pitch);
+    }
+    q('#micReverbType').disabled = !fx.reverb.checked;
+    q('#micSpeaker').disabled = !fx.speaker.checked;
+    if (!nodes) return;
+    const t = ctx.currentTime, s = (param, v) => param.setTargetAtTime(v, t, 0.02);
+    s(nodes.input.gain, db(val('inGain')));
+    const eq = fx.eq.checked;
+    s(nodes.hpf.frequency, eq ? val('hpf') : 10);
+    s(nodes.low.gain, eq ? val('low') : 0); s(nodes.mid.gain, eq ? val('mid') : 0); s(nodes.high.gain, eq ? val('high') : 0);
+    const comp = fx.comp.checked;
+    s(nodes.comp.threshold, comp ? val('comp') : 0); s(nodes.comp.ratio, comp ? val('ratio') : 1);
+    if (nodes.pitch) nodes.pitch.parameters.get('semitones').setValueAtTime(fx.pitch.checked ? val('pitch') : 0, t);
+    s(nodes.delay.delayTime, val('delayTime') / 1000);
+    s(nodes.feedback.gain, val('delayFb') / 100);
+    s(nodes.delaySend.gain, fx.delay.checked ? val('delayMix') / 100 : 0);
+    s(nodes.reverbSend.gain, fx.reverb.checked ? val('reverbMix') / 100 : 0);
+    const sp = SPEAKERS[q('#micSpeaker').value], wetAmt = fx.speaker.checked ? val('speakerMix') / 100 : 0;
+    s(nodes.spHp.frequency, sp[1]); s(nodes.spHp2.frequency, sp[1]); s(nodes.spLp.frequency, sp[2]); s(nodes.spPeak.frequency, sp[3]); s(nodes.spPeak.gain, sp[4]);
+    nodes.spShaper.curve = curve(sp[5]);
+    s(nodes.spMono.gain, sp[6] ? 1 : 0); s(nodes.spStereo.gain, sp[6] ? 0 : 1);
+    s(nodes.spMakeup.gain, db(4 - sp[5] * 6));
+    s(nodes.spWet.gain, wetAmt); s(nodes.spDry.gain, 1 - wetAmt);
+    s(nodes.out.gain, q('#micMonitor').checked ? db(val('out')) : 0);
+    const lim = fx.limiter.checked;
+    s(nodes.limiter.threshold, lim ? val('ceiling') - 1 : 0); s(nodes.limiter.ratio, lim ? 20 : 1);
+    // Compressor alone can overshoot on transients; a soft clipper at the ceiling guarantees the peak.
+    s(nodes.limPre.gain, lim ? 1 / db(val('ceiling')) : 1); s(nodes.limPost.gain, lim ? db(val('ceiling')) : 1);
+    nodes.limClip.curve = lim ? CLIP_CURVE : null;
+  }
+  function meter() {
+    meterFrame = requestAnimationFrame(meter);
+    if (!nodes) return;
+    const data = nodes.meterData; nodes.meter.getFloatTimeDomainData(data);
+    let peak = 0; for (const v of data) peak = Math.max(peak, Math.abs(v));
+    const dbfs = 20 * Math.log10(peak || 1e-6);
+    q('#micMeter span').style.width = `${Math.max(0, Math.min(100, (dbfs + 60) / 60 * 100))}%`;
+  }
+  async function listDevices() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      for (const [select, kind, fallback] of [[q('#micDevice'), 'audioinput', '既定のマイク'], [q('#micOutput'), 'audiooutput', 'システム標準出力']]) {
+        const current = select.value;
+        select.replaceChildren(new Option(fallback, ''));
+        devices.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'default')
+          .forEach((d, i) => select.append(new Option(d.label || `${kind === 'audioinput' ? 'マイク' : '出力'} ${i + 1}`, d.deviceId)));
+        select.value = [...select.options].some(o => o.value === current) ? current : '';
+      }
+      q('#micOutput').disabled = !(window.AudioContext && 'setSinkId' in AudioContext.prototype);
+    } catch {}
+  }
+  async function stop(message = '停止しました。') {
+    cancelAnimationFrame(meterFrame); meterFrame = 0;
+    stream?.getTracks().forEach(track => track.stop());
+    const closing = ctx; stream = null; nodes = null; ctx = null;
+    await closing?.close().catch(() => {});
+    q('#micMeter span').style.width = '0';
+    q('#micStart').disabled = false; q('#micStop').disabled = true;
+    open.textContent = 'マイク入力・エフェクト';
+    apply();
+    status(message);
+  }
+  async function loadPitch(context) {
+    try {
+      workletUrl ||= URL.createObjectURL(new Blob([PITCH_WORKLET], { type: 'text/javascript' }));
+      await context.audioWorklet.addModule(workletUrl);
+      return new AudioWorkletNode(context, 'pon-mic-pitch', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers', outputChannelCount: [2] });
+    } catch {
+      // Fall back to the site's existing BGM pitch worklet when Blob worklets are blocked.
+      try {
+        await context.audioWorklet.addModule('bgm-pitch-worklet.js');
+        return new AudioWorkletNode(context, 'pon-pitch', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'discrete', outputChannelCount: [2] });
+      } catch { return null; }
+    }
+  }
+  async function start() {
+    if (starting) return;
+    if (!navigator.mediaDevices?.getUserMedia) { status('この環境ではマイクを使えません。HTTPSのページで開いてください。'); return; }
+    starting = true; q('#micStart').disabled = true;
+    if (ctx) await stop('');
+    status('マイクに接続しています…');
+    try {
+      const device = q('#micDevice').value;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: {
+        deviceId: device ? { exact: device } : undefined,
+        noiseSuppression: q('#micNoise').checked, echoCancellation: q('#micEcho').checked,
+        autoGainControl: q('#micAgc').checked, channelCount: { ideal: 2 },
+      } });
+      ctx = new AudioContext({ latencyHint: 'interactive' });
+      const sink = q('#micOutput').value;
+      if (sink && ctx.setSinkId) await ctx.setSinkId(sink).catch(() => status('出力デバイスを切り替えられません。標準出力で再生します。'));
+      const n = {};
+      n.source = ctx.createMediaStreamSource(stream);
+      n.input = ctx.createGain();
+      n.hpf = new BiquadFilterNode(ctx, { type: 'highpass', Q: 0.7 });
+      n.low = new BiquadFilterNode(ctx, { type: 'lowshelf', frequency: 200 });
+      n.mid = new BiquadFilterNode(ctx, { type: 'peaking', frequency: 1500, Q: 0.9 });
+      n.high = new BiquadFilterNode(ctx, { type: 'highshelf', frequency: 6000 });
+      n.comp = new DynamicsCompressorNode(ctx, { knee: 6, attack: 0.005, release: 0.15 });
+      // Mono mics become a true stereo signal here; everything after it stays 2-channel.
+      n.stereo = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+      n.dry = ctx.createGain();
+      n.delay = new DelayNode(ctx, { maxDelayTime: 1.5, channelCount: 2, channelCountMode: 'explicit' });
+      n.feedback = ctx.createGain(); n.delaySend = ctx.createGain();
+      n.reverb = new ConvolverNode(ctx, { buffer: impulse(ctx, q('#micReverbType').value) });
+      n.reverbSend = ctx.createGain();
+      n.out = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' });
+      // Final-stage peak limiter: fast attack, high ratio, hard knee at the chosen ceiling.
+      n.limiter = new DynamicsCompressorNode(ctx, { knee: 0, ratio: 1, attack: 0.001, release: 0.08, threshold: 0 });
+      n.meter = new AnalyserNode(ctx, { fftSize: 1024 }); n.meterData = new Float32Array(1024);
+      n.source.connect(n.input).connect(n.hpf).connect(n.low).connect(n.mid).connect(n.high).connect(n.comp).connect(n.stereo);
+      n.pitch = await loadPitch(ctx);
+      let post = n.stereo;
+      if (n.pitch) { n.stereo.connect(n.pitch); post = n.pitch; }
+      // Speaker simulator (after pitch, before delay/reverb so the room is "around" the device).
+      n.spIn = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' });
+      n.spDry = ctx.createGain(); n.spWet = ctx.createGain();
+      n.spHp = new BiquadFilterNode(ctx, { type: 'highpass', Q: 0.9 }); n.spHp2 = new BiquadFilterNode(ctx, { type: 'highpass', Q: 0.7 });
+      n.spLp = new BiquadFilterNode(ctx, { type: 'lowpass', Q: 0.9 }); n.spPeak = new BiquadFilterNode(ctx, { type: 'peaking', Q: 1.4 });
+      n.spShaper = new WaveShaperNode(ctx, { oversample: '4x' }); n.spMakeup = ctx.createGain();
+      n.spMono = new GainNode(ctx, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' }); n.spStereo = ctx.createGain();
+      n.spOut = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' });
+      post.connect(n.spIn);
+      n.spIn.connect(n.spDry).connect(n.spOut);
+      n.spIn.connect(n.spHp).connect(n.spHp2).connect(n.spLp).connect(n.spPeak).connect(n.spShaper).connect(n.spMakeup);
+      n.spMakeup.connect(n.spMono).connect(n.spWet); n.spMakeup.connect(n.spStereo).connect(n.spWet);
+      n.spWet.connect(n.spOut);
+      post = n.spOut;
+      post.connect(n.dry).connect(n.out);
+      post.connect(n.delaySend).connect(n.delay).connect(n.out);
+      n.delay.connect(n.feedback).connect(n.delay);
+      post.connect(n.reverbSend).connect(n.reverb).connect(n.out);
+      n.limPre = ctx.createGain(); n.limClip = new WaveShaperNode(ctx, { oversample: 'none' }); n.limPost = ctx.createGain();
+      n.out.connect(n.limiter).connect(n.limPre).connect(n.limClip).connect(n.limPost);
+      n.limPost.connect(n.meter);
+      n.limPost.connect(ctx.destination);
+      nodes = n; apply();
+      await ctx.resume();
+      stream.getAudioTracks()[0]?.addEventListener('ended', () => stop('マイクが切断されました。'), { once: true });
+      q('#micStop').disabled = false;
+      open.textContent = 'マイク入力・エフェクト（入力中）';
+      status(`入力中：${stream.getAudioTracks()[0]?.label || 'マイク'}${n.pitch ? '' : '（音程はこの環境では使えません）'}`);
+      if (!meterFrame) meter();
+      listDevices();
+    } catch (error) {
+      await stop(error.name === 'NotAllowedError' ? 'マイクの使用が許可されませんでした。ブラウザの設定で許可してください。' : 'マイクを開始できません：' + error.message);
+    } finally { starting = false; if (!nodes) q('#micStart').disabled = false; }
+  }
+  Object.values(ranges).forEach(r => r.addEventListener('input', apply));
+  Object.values(fx).forEach(c => c.addEventListener('change', apply));
+  q('#micMonitor').addEventListener('change', apply);
+  q('#micSpeaker').addEventListener('change', apply);
+  q('#micReverbType').addEventListener('change', () => { if (nodes) nodes.reverb.buffer = impulse(ctx, q('#micReverbType').value); });
+  ['#micDevice', '#micNoise', '#micEcho', '#micAgc'].forEach(s => q(s).addEventListener('change', () => { if (nodes) start(); }));
+  q('#micOutput').addEventListener('change', async () => {
+    if (!ctx?.setSinkId) return;
+    await ctx.setSinkId(q('#micOutput').value).catch(() => status('出力デバイスを切り替えられません。'));
+  });
+  q('#micStart').addEventListener('click', start);
+  q('#micStop').addEventListener('click', () => stop());
+  q('#micReset').addEventListener('click', () => {
+    for (const [k, v] of Object.entries(defaults)) ranges[k].value = v;
+    for (const [k, v] of Object.entries(fxDefaults)) fx[k].checked = v;
+    apply(); status('エフェクトをリセットしました。');
+  });
+  q('#micClose').addEventListener('click', () => dialog.close());
+  navigator.mediaDevices?.addEventListener?.('devicechange', listDevices);
+  open.addEventListener('click', () => { listDevices(); window.PonAdmin?.open(dialog); });
+  // Independent mode opens the same panel as a non-modal side drawer so PADs stay usable.
+  q('#micClose').addEventListener('click', () => dialog.classList.remove('mic-drawer'));
+  dialog.addEventListener('close', () => dialog.classList.remove('mic-drawer'));
+  window.PonMic = {
+    openDrawer() { listDevices(); if (dialog.open) dialog.close(); dialog.classList.add('mic-drawer'); dialog.show(); },
+    isOpen: () => dialog.open,
+    close: () => dialog.close(),
+  };
+  window.addEventListener('pagehide', () => stop(''));
+  apply();
+})();
+</script>
+<style data-source="pad-dock-menu.css">
+#padDock .pad-dock-menu-wrap{position:relative;flex:none}
+#padDock .pad-dock-menu-button{display:grid;place-items:center;width:34px;height:30px;padding:0!important}
+#padDock .pad-dock-menu{position:absolute;top:calc(100% + 6px);left:0;z-index:20;min-width:230px;padding:6px;border:1px solid var(--border);border-radius:10px;background:var(--bg);box-shadow:0 12px 36px #0009}
+#padDock .pad-dock-menu[hidden]{display:none}
+#padDock .pad-dock-menu button{display:flex;align-items:center;gap:8px;width:100%;padding:9px 10px!important;border:0;border-radius:7px;background:transparent;color:var(--text);font-size:13px!important;text-align:left}
+#padDock .pad-dock-menu button:hover,#padDock .pad-dock-menu button:focus-visible{background:var(--pill-hover,#ffffff14)}
+#padDock .pad-dock-menu .pad-dock-menu-state{margin-left:auto;font-size:11px;color:var(--muted)}
+</style>
+<script data-source="pad-dock-menu.js">
+// Hamburger menu in the independent-mode (PAD CONTROL) bar: opens the mic effects as a side drawer.
+(() => {
+  const header = document.querySelector('#padDock .pad-dock-header');
+  if (!header) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'pad-dock-menu-wrap';
+  wrap.innerHTML = `<button type="button" class="pad-dock-menu-button" aria-label="メニュー" aria-haspopup="true" aria-expanded="false" aria-controls="padDockMenu" title="メニュー">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <div class="pad-dock-menu" id="padDockMenu" role="menu" hidden>
+      <button type="button" role="menuitem" data-action="mic">🎤 マイク入力・エフェクト<span class="pad-dock-menu-state"></span></button>
+    </div>`;
+  header.prepend(wrap);
+  const button = wrap.querySelector('.pad-dock-menu-button'), menu = wrap.querySelector('.pad-dock-menu');
+  const state = wrap.querySelector('.pad-dock-menu-state');
+  const setOpen = open => {
+    menu.hidden = !open; button.setAttribute('aria-expanded', String(open));
+    if (open) state.textContent = document.getElementById('micStop')?.disabled === false ? '入力中' : '';
+  };
+  button.addEventListener('click', event => { event.stopPropagation(); setOpen(menu.hidden); });
+  menu.addEventListener('click', event => {
+    const item = event.target.closest('[data-action]');
+    if (!item) return;
+    setOpen(false);
+    if (item.dataset.action === 'mic') window.PonMic?.isOpen() ? window.PonMic.close() : window.PonMic?.openDrawer();
+  });
+  document.addEventListener('click', event => { if (!wrap.contains(event.target)) setOpen(false); });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && !menu.hidden) { setOpen(false); button.focus(); } });
+  // Leaving independent mode closes the drawer it opened.
+  document.getElementById('padDock') && new MutationObserver(() => {
+    if (document.getElementById('padDock').hidden && document.getElementById('micInputSettings')?.classList.contains('mic-drawer')) window.PonMic.close();
+  }).observe(document.getElementById('padDock'), { attributes: true, attributeFilter: ['hidden'] });
+})();
+// Desktop app: start in independent mode (until the user turns it off themselves).
+(() => {
+  if (!window.ponDesktop) return;
+  const toggle = document.getElementById('togglePadDock');
+  if (!toggle) return;
+  let userChose = false;
+  toggle.addEventListener('click', event => { if (event.isTrusted) userChose = true; }, true);
+  document.querySelector('#padDock .pad-dock-close')?.addEventListener('click', event => { if (event.isTrusted) userChose = true; }, true);
+  const ensure = () => { if (!userChose && toggle.getAttribute('aria-pressed') !== 'true') toggle.click(); };
+  // Saved window settings load a moment after start (and when the PON folder is restored), so re-check briefly.
+  ensure();
+  let tries = 0; const timer = setInterval(() => { ensure(); if (++tries >= 20 || userChose) clearInterval(timer); }, 500);
+})();
+</script>
+</body></html>
