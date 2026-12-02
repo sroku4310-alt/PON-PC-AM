@@ -12200,4 +12200,76 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
   let tries = 0; const timer = setInterval(() => { ensure(); if (++tries >= 20 || userChose) clearInterval(timer); }, 500);
 })();
 </script>
+<script data-source="pon-diagnostics.js">
+// Always-on, local-only diagnostics for BGM playback trouble. Keeps the last few hundred events
+// in memory (nothing is sent anywhere); 設定 → 「不具合レポートを保存」 downloads them as a text file.
+(() => {
+  const MAX = 400, events = [], started = Date.now();
+  const short = value => { try { return JSON.stringify(value, (k, v) => v instanceof Element ? `<${v.tagName.toLowerCase()}>` : (v && typeof v === 'object' && 'videos' in v ? `pattern:${v.name}` : v))?.slice(0, 90) ?? ''; } catch { return '?'; } };
+  const caller = () => (new Error().stack || '').split('\n').slice(3, 8).map(line => (line.match(/at (?:async )?([^\s(]+)/) || [])[1] || '').filter(n => n && n !== 'wrapped' && !/^(Object\.|HTMLDocument\.)?<anonymous>$/.test(n)).join(' ← ');
+  const add = (type, detail = '', from = '') => { events.push(`${((Date.now() - started) / 1000).toFixed(2).padStart(8)}s  ${type}${detail ? '  ' + detail : ''}${from ? '   ↳ ' + from : ''}`); if (events.length > MAX) events.shift(); };
+  const hook = (obj, name, label = name) => {
+    const fn = obj?.[name];
+    if (typeof fn !== 'function' || fn.__ponDiag) return false;
+    const wrapped = function (...args) { add(label, short(args), caller()); return fn.apply(this, args); };
+    wrapped.__ponDiag = true; obj[name] = wrapped; return true;
+  };
+  ['stopBgm', 'pauseBgm', 'cueBgm', 'playAllBgm', 'playBgm', 'stopOneBgm', 'pauseOneBgm', 'cueOneBgm', 'destroyBgm', 'restoreBgm', 'stopAll', 'playPatternTrack',
+    'cancelBgmCrossfade', 'startBgmCrossfade', 'switchBgmPattern', 'toggleBgmMute', 'createBgmPlayer'].forEach(n => hook(window, n));
+  const STATES = { '-1': '未開始', 0: '終了', 1: '再生中', 2: '一時停止', 3: '読込中', 5: '頭出し済み' };
+  const baseState = window.handleBgmState;
+  if (typeof baseState === 'function') window.handleBgmState = function (pattern, i, token, event) {
+    add('YouTube状態', `${pattern?.name} #${i + 1} → ${STATES[event?.data] ?? event?.data}`); return baseState.apply(this, arguments);
+  };
+  const hookVideoSettings = () => window.PonVideoSettings && ['stop', 'selectAndPlay', 'switchSelection', 'ended', 'standbyNext', 'started'].forEach(n => hook(window.PonVideoSettings, n, 'VideoSettings.' + n));
+  hookVideoSettings();
+  const hookYouTube = () => {
+    const proto = window.YT?.Player?.prototype;
+    if (!proto) return false;
+    ['stopVideo', 'pauseVideo', 'playVideo', 'cueVideoById', 'loadVideoById', 'destroy'].forEach(n => hook(proto, n, 'YT.' + n));
+    return true;
+  };
+  if (!hookYouTube()) { const t = setInterval(() => { if (hookYouTube()) clearInterval(t); }, 1000); }
+  // What the person did (so the report shows whether a stop followed a click, a key, or nothing).
+  document.addEventListener('click', e => { const b = e.target.closest?.('button,[role=menuitem],summary'); if (b) add('クリック', `「${(b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 30)}」`); }, true);
+  document.addEventListener('keydown', e => { if (!/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) add('キー', [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta', e.key].filter(Boolean).join('+')); }, true);
+  document.addEventListener('visibilitychange', () => add('タブ表示', document.hidden ? '非表示' : '表示'));
+  window.addEventListener('blur', () => add('ウィンドウ', 'フォーカスを失った'));
+  window.addEventListener('focus', () => add('ウィンドウ', 'フォーカスを得た'));
+  window.addEventListener('message', e => { if (e.origin !== location.origin && !/youtube/.test(e.origin)) add('外部メッセージ', e.origin); else if (e.data?.type && /^pon/.test(e.data.type)) add('メッセージ', e.data.type); });
+  window.addEventListener('error', e => add('エラー', `${e.message} @${(e.filename || '').split('/').pop()}:${e.lineno}`));
+  window.addEventListener('unhandledrejection', e => add('エラー(非同期)', String(e.reason?.message || e.reason).slice(0, 120)));
+  if (navigator.requestMIDIAccess) { const base = navigator.requestMIDIAccess.bind(navigator); navigator.requestMIDIAccess = async (...a) => { const access = await base(...a); add('MIDI', `接続 入力${access.inputs.size} 出力${access.outputs.size}`); access.inputs.forEach(input => input.addEventListener('midimessage', ev => add('MIDI受信', `${input.name}: ${[...ev.data].join(',')}`))); return access; }; }
+  add('開始', `${navigator.userAgent}`);
+
+  function report() {
+    hookVideoSettings();
+    const info = [];
+    try {
+      info.push(`URL: ${location.href}`, `日時: ${new Date().toLocaleString('ja-JP')}`, `ブラウザ: ${navigator.userAgent}`, `画面: ${innerWidth}x${innerHeight} @${devicePixelRatio}`,
+        `オフライン版ビルド: ${window.PON_OFFLINE_BUILD || '-'}`, `デスクトップアプリ: ${window.ponDesktop ? 'はい' : 'いいえ'}`, `管理者モード: ${document.documentElement.classList.contains('pon-admin-session') ? 'はい' : 'いいえ'}`);
+      if (typeof bgmPatterns !== 'undefined') bgmPatterns.forEach((p, i) => { const r = typeof bgmRuntime === 'function' ? bgmRuntime(p) : {}; info.push(`BGM${i + 1}「${p.name}」 動画${p.videos.length}本 モード:${r.playbackMode || p.playbackMode} ミュート:${p.muted} 音量:${Math.round(p.volume)} 現在:${(r.current ?? 0) + 1} 状態:${(r.players || []).map((pl, j) => r.ready?.[j] ? STATES[pl?.getPlayerState?.()] ?? '?' : '-').join('/')}`); });
+      const remote = document.getElementById('remoteStatus') || document.querySelector('[id*=remote][role=status]');
+      if (remote) info.push(`リモート: ${remote.textContent.trim().slice(0, 80)}`);
+    } catch (error) { info.push('情報の取得に失敗: ' + error.message); }
+    const text = ['PON 不具合レポート', '='.repeat(30), ...info, '', '--- 直近の操作と再生の記録（古い順） ---', ...events].join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    a.download = `PON-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`;
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  window.PonDiagnostics = { report, events: () => [...events] };
+  const mount = () => {
+    const dialog = document.getElementById('personalizationDialog');
+    if (!dialog || dialog.querySelector('#ponReportButton')) return !!dialog;
+    const section = document.createElement('section');
+    section.className = 'personalization-section';
+    section.innerHTML = '<h3>不具合の報告</h3><p class="hint">動画が止まるなどの不具合が起きた直後に押してください。直近の操作と再生の記録をテキストファイルで保存します（自動では送信されません）。そのファイルを開発者に送ってください。</p><button id="ponReportButton" type="button">不具合レポートを保存</button>';
+    section.querySelector('button').onclick = report;
+    dialog.querySelector('.personalization-heading')?.after(section) ?? dialog.append(section);
+    return true;
+  };
+  if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
+})();
+</script>
 </body></html>
