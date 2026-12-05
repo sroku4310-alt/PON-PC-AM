@@ -12242,7 +12242,27 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
   if (navigator.requestMIDIAccess) { const base = navigator.requestMIDIAccess.bind(navigator); navigator.requestMIDIAccess = async (...a) => { const access = await base(...a); add('MIDI', `接続 入力${access.inputs.size} 出力${access.outputs.size}`); access.inputs.forEach(input => input.addEventListener('midimessage', ev => add('MIDI受信', `${input.name}: ${[...ev.data].join(',')}`))); return access; }; }
   add('開始', `${navigator.userAgent}`);
 
-  function report() {
+  // PC / browser specs that a page can read (more detail in the desktop app via ponSystem).
+  async function specs() {
+    const out = [], nav = navigator;
+    const safe = async (label, fn) => { try { const v = await fn(); if (v !== undefined && v !== '') out.push(`${label}: ${v}`); } catch {} };
+    if (window.ponSystem?.info) await safe('PC(アプリ取得)', async () => { const s = await window.ponSystem.info(); return `\n  OS: ${s.os}\n  CPU: ${s.cpu}（${s.cores}スレッド）\n  メモリ: ${s.memory}（空き ${s.freeMemory}）\n  GPU: ${s.gpu}\n  アプリ: PON ${s.app} / Electron ${s.electron} / Chrome ${s.chrome}`; });
+    await safe('OS・端末', async () => { const d = await nav.userAgentData?.getHighEntropyValues?.(['platform', 'platformVersion', 'architecture', 'bitness', 'model', 'fullVersionList']); if (!d) return nav.platform; const winVer = d.platform === 'Windows' ? (parseInt(d.platformVersion) >= 13 ? ' (Windows 11)' : ' (Windows 10)') : ''; return `${d.platform} ${d.platformVersion}${winVer} / ${d.architecture || '?'} ${d.bitness || ''}bit${d.model ? ' / ' + d.model : ''}`; });
+    await safe('ブラウザ詳細', async () => (await nav.userAgentData?.getHighEntropyValues?.(['fullVersionList']))?.fullVersionList?.filter(b => !/Not.?A.?Brand/i.test(b.brand)).map(b => `${b.brand} ${b.version}`).join(', '));
+    await safe('CPUスレッド数', () => nav.hardwareConcurrency);
+    await safe('メモリ(目安)', () => nav.deviceMemory ? `${nav.deviceMemory}GB以上（ブラウザが上限8GBで丸めて報告）` : undefined);
+    await safe('GPU', () => { const gl = document.createElement('canvas').getContext('webgl'); const ext = gl?.getExtension('WEBGL_debug_renderer_info'); return ext ? `${gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)} / ${gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)}` : undefined; });
+    await safe('画面', () => `${screen.width}x${screen.height}（ウィンドウ ${innerWidth}x${innerHeight}, 拡大率 ${devicePixelRatio}, 色深度 ${screen.colorDepth}bit, モニター${screen.isExtended ? '複数' : '1台'}）`);
+    await safe('オーディオ', async () => { const ctx = new AudioContext(); const r = `サンプルレート ${ctx.sampleRate}Hz, 出力レイテンシ ${Math.round((ctx.outputLatency || ctx.baseLatency || 0) * 1000)}ms`; await ctx.close(); return r; });
+    await safe('音声デバイス数', async () => { const d = await nav.mediaDevices?.enumerateDevices?.(); return d ? `入力 ${d.filter(x => x.kind === 'audioinput').length} / 出力 ${d.filter(x => x.kind === 'audiooutput').length}` : undefined; });
+    await safe('メモリ使用(ページ)', () => performance.memory ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)}MB / 上限 ${Math.round(performance.memory.jsHeapSizeLimit / 1048576)}MB` : undefined);
+    await safe('ストレージ', async () => { const e = await nav.storage?.estimate?.(); return e ? `使用 ${Math.round(e.usage / 1048576)}MB / 割当 ${Math.round(e.quota / 1073741824)}GB` : undefined; });
+    await safe('回線', () => nav.connection ? `${nav.connection.effectiveType || '?'}（下り目安 ${nav.connection.downlink ?? '?'}Mbps, RTT ${nav.connection.rtt ?? '?'}ms）` : undefined);
+    await safe('言語・タイムゾーン', () => `${nav.language} / ${Intl.DateTimeFormat().resolvedOptions().timeZone}`);
+    await safe('省電力・電池', async () => { const b = await nav.getBattery?.(); return b ? `${b.charging ? '充電中' : 'バッテリー駆動'} ${Math.round(b.level * 100)}%` : undefined; });
+    return out;
+  }
+  async function report() {
     hookVideoSettings();
     const info = [];
     try {
@@ -12252,7 +12272,8 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
       const remote = document.getElementById('remoteStatus') || document.querySelector('[id*=remote][role=status]');
       if (remote) info.push(`リモート: ${remote.textContent.trim().slice(0, 80)}`);
     } catch (error) { info.push('情報の取得に失敗: ' + error.message); }
-    const text = ['PON 不具合レポート', '='.repeat(30), ...info, '', '--- 直近の操作と再生の記録（古い順） ---', ...events].join('\n');
+    const spec = await specs().catch(() => []);
+    const text = ['PON 不具合レポート', '='.repeat(30), ...info, '', '--- PC・ブラウザの情報 ---', ...spec, '', '--- 直近の操作と再生の記録（古い順） ---', ...events].join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
     a.download = `PON-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`;
@@ -12264,8 +12285,8 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     if (!dialog || dialog.querySelector('#ponReportButton')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section';
-    section.innerHTML = '<h3>不具合の報告</h3><p class="hint">動画が止まるなどの不具合が起きた直後に押してください。直近の操作と再生の記録をテキストファイルで保存します（自動では送信されません）。そのファイルを開発者に送ってください。</p><button id="ponReportButton" type="button">不具合レポートを保存</button>';
-    section.querySelector('button').onclick = report;
+    section.innerHTML = '<h3>不具合の報告</h3><p class="hint">動画が止まるなどの不具合が起きた直後に押してください。直近の操作と再生の記録、PCとブラウザの情報（OS・CPU・メモリ・GPUなど）をテキストファイルで保存します（自動では送信されません）。そのファイルを開発者に送ってください。</p><button id="ponReportButton" type="button">不具合レポートを保存</button>';
+    section.querySelector('button').onclick = async event => { const btn = event.currentTarget; btn.disabled = true; try { await report(); } finally { btn.disabled = false; } };
     dialog.querySelector('.personalization-heading')?.after(section) ?? dialog.append(section);
     return true;
   };
