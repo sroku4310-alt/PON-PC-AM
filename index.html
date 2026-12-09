@@ -12512,13 +12512,14 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     } catch {}
     return '';
   }
-  async function rows(status) {
+  async function rows(status, only) {
     const patterns = typeof bgmPatterns !== 'undefined' ? bgmPatterns : [];
     const out = [];
     for (const [pi, p] of patterns.entries()) for (const [i, id] of (p.videos || []).entries()) {
+      if (only && !only.has(pi + ':' + i)) continue;
       let name = (p.titles?.[i] || '').trim();
       if (!name) { status?.(`動画名を取得中…（${p.name} ${i + 1}本目）`); name = await title(id); if (name && p.titles) p.titles[i] = name.slice(0, 200); }
-      out.push({ pattern: p.name || `パターン ${pi + 1}`, no: i + 1, name: name || '（動画名を取得できませんでした）', url: 'https://www.youtube.com/watch?v=' + id, id, volume: Number.isFinite(p.volumes?.[i]) ? p.volumes[i] : '' });
+      out.push({ key: pi + ':' + i, pattern: p.name || `パターン ${pi + 1}`, no: i + 1, name: name || '（動画名を取得できませんでした）', url: 'https://www.youtube.com/watch?v=' + id, id, volume: Number.isFinite(p.volumes?.[i]) ? p.volumes[i] : '' });
     }
     return out;
   }
@@ -12691,9 +12692,9 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     w.document.close();
     setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
   }
-  async function run(kind, status) {
-    const list = await rows(status);
-    if (!list.length) { status('パターンに動画がありません。'); return; }
+  async function run(kind, status, only) {
+    const list = await rows(status, only);
+    if (!list.length) { status(only ? 'チェックした動画がありません。' : 'パターンに動画がありません。'); return; }
     const base = `PON-videos-${stamp()}`;
     if (kind === 'csv') save(await csv(list, status, true), `PON-setlink-${stamp()}.csv`);
     else if (kind === 'csv-plain') save(await csv(list, status, false), `PON-setlink-plain-${stamp()}.csv`);
@@ -12701,14 +12702,81 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     else pdf(list);
     status(`${list.length}本の動画を書き出しました。`);
   }
-  window.PonVideoExport = { run, rows, csv, xlsx };
+  // チェックした動画だけを書き出すウィンドウ
+  const picked = new Set();
+  let picker;
+  function openPicker() {
+    const patterns = typeof bgmPatterns !== 'undefined' ? bgmPatterns : [];
+    if (!picker) {
+      picker = document.createElement('dialog');
+      picker.id = 'ponExportPicker';
+      picker.style.cssText = 'width:min(760px,94vw);max-height:88vh;padding:0;display:none;flex-direction:column';
+      picker.innerHTML = `<style>#ponExportPicker[open]{display:flex!important}#ponExportPicker .pp-head{padding:16px 18px 8px}#ponExportPicker .pp-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 18px 8px}
+#ponExportPicker .pp-tools input[type=search]{flex:1;min-width:160px;padding:6px 10px;border-radius:999px;border:1px solid var(--border,#ffffff33);background:var(--panel,#0003);color:inherit;font:inherit}
+#ponExportPicker .pp-list{overflow:auto;flex:1;min-height:120px;padding:0 18px;border-top:1px solid var(--border,#ffffff22);border-bottom:1px solid var(--border,#ffffff22)}
+#ponExportPicker fieldset{border:0;margin:10px 0;padding:0}#ponExportPicker legend{display:flex;gap:8px;align-items:center;font-weight:700;padding:4px 0}
+#ponExportPicker .pp-item{display:flex;gap:10px;align-items:center;padding:5px 4px;border-radius:6px;cursor:pointer}#ponExportPicker .pp-item:hover{background:#ffffff10}
+#ponExportPicker .pp-item img{width:64px;height:36px;object-fit:cover;border-radius:4px;flex:none}#ponExportPicker .pp-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ponExportPicker .pp-foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 18px}#ponExportPicker .pp-count{margin-right:auto;color:var(--muted,#aab)}
+#ponExportPicker .pp-item.is-hidden{display:none}</style>
+<div class="pp-head"><h2 style="margin:0 0 4px">書き出す動画を選ぶ</h2><p class="hint" style="margin:0">チェックした動画だけをCSVで書き出します。</p></div>
+<div class="pp-tools"><input type="search" placeholder="曲名で絞り込み" aria-label="曲名で絞り込み"><button type="button" data-all>表示中を全て選択</button><button type="button" data-none>全て解除</button></div>
+<div class="pp-list"></div>
+<p class="hint" role="status" aria-live="polite" data-pstatus style="margin:8px 18px 0"></p>
+<div class="pp-foot"><span class="pp-count"></span><button type="button" class="primary" data-kind="csv">自動検索CSVで書き出し</button><button type="button" data-kind="csv-plain">自動検索なしCSVで書き出し</button><button type="button" data-close>閉じる</button></div>`;
+      document.body.append(picker);
+      const listEl = picker.querySelector('.pp-list'), countEl = picker.querySelector('.pp-count'), search = picker.querySelector('input[type=search]'), st = picker.querySelector('[data-pstatus]');
+      picker.updateCount = () => { const n = picked.size; countEl.textContent = `${n}本を選択中`; picker.querySelectorAll('[data-kind]').forEach(b => b.disabled = !n); };
+      listEl.addEventListener('change', e => {
+        const box = e.target;
+        if (box.dataset.group != null) { listEl.querySelectorAll(`.pp-item[data-group="${box.dataset.group}"]:not(.is-hidden) input`).forEach(c => { c.checked = box.checked; c.checked ? picked.add(c.value) : picked.delete(c.value); }); }
+        else if (box.value) box.checked ? picked.add(box.value) : picked.delete(box.value);
+        picker.syncGroups(); picker.updateCount();
+      });
+      picker.syncGroups = () => listEl.querySelectorAll('input[data-group]').forEach(g => { const items = [...listEl.querySelectorAll(`.pp-item[data-group="${g.dataset.group}"] input`)]; const on = items.filter(c => c.checked).length; g.checked = items.length > 0 && on === items.length; g.indeterminate = on > 0 && on < items.length; });
+      search.oninput = () => { const q = search.value.trim(); listEl.querySelectorAll('.pp-item').forEach(it => it.classList.toggle('is-hidden', !!q && !window.PonSongSearch?.matches(it.dataset.title, q))); };
+      picker.querySelector('[data-all]').onclick = () => { listEl.querySelectorAll('.pp-item:not(.is-hidden) input').forEach(c => { c.checked = true; picked.add(c.value); }); picker.syncGroups(); picker.updateCount(); };
+      picker.querySelector('[data-none]').onclick = () => { picked.clear(); listEl.querySelectorAll('input').forEach(c => { c.checked = false; c.indeterminate = false; }); picker.updateCount(); };
+      picker.querySelector('[data-close]').onclick = () => picker.close();
+      picker.querySelectorAll('[data-kind]').forEach(b => b.onclick = async () => {
+        const all = picker.querySelectorAll('button'); all.forEach(x => x.disabled = true);
+        try { await run(b.dataset.kind, t => { st.textContent = t; }, new Set(picked)); } catch (e) { st.textContent = e.message || '書き出せませんでした。'; } finally { all.forEach(x => x.disabled = false); picker.updateCount(); }
+      });
+    }
+    const listEl = picker.querySelector('.pp-list');
+    const valid = new Set();
+    listEl.replaceChildren(...patterns.map((p, pi) => {
+      const fs = document.createElement('fieldset');
+      const lg = document.createElement('legend');
+      lg.innerHTML = `<label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" data-group="${pi}"><span></span></label>`;
+      lg.querySelector('span').textContent = `${p.name || 'パターン ' + (pi + 1)}（${(p.videos || []).length}本）`;
+      fs.append(lg);
+      if (!(p.videos || []).length) { const e = document.createElement('p'); e.className = 'hint'; e.textContent = '動画がありません'; fs.append(e); }
+      (p.videos || []).forEach((id, i) => {
+        const key = pi + ':' + i; valid.add(key);
+        const row = document.createElement('label'); row.className = 'pp-item'; row.dataset.group = pi;
+        const title = p.titles?.[i] || 'YouTube動画'; row.dataset.title = title;
+        const box = document.createElement('input'); box.type = 'checkbox'; box.value = key; box.checked = picked.has(key);
+        const img = document.createElement('img'); img.src = 'https://i.ytimg.com/vi/' + encodeURIComponent(id) + '/default.jpg'; img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+        const span = document.createElement('span'); span.textContent = String(i + 1).padStart(2, '0') + ' · ' + title;
+        row.append(box, img, span); fs.append(row);
+      });
+      return fs;
+    }));
+    for (const k of [...picked]) if (!valid.has(k)) picked.delete(k);
+    picker.querySelector('input[type=search]').value = ''; picker.querySelector('[data-pstatus]').textContent = '';
+    picker.syncGroups(); picker.updateCount();
+    picker.showModal();
+  }
+  window.PonVideoExport = { run, rows, csv, xlsx, openPicker };
   const mount = () => {
     const dialog = document.getElementById('personalizationDialog');
     if (!dialog || dialog.querySelector('#ponVideoExport')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section'; section.id = 'ponVideoExport';
-    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSV（セットリンク用・曲名とアーティストを自動検索）</button><button type="button" data-kind="csv-plain">CSV（セットリンク用・自動検索なし）</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">「自動検索」は曲名とアーティストを毎回ネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま、1曲約3秒）。「自動検索なし」は動画名から曲名を作ってすぐ書き出します（アーティストは「なし」）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
+    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSV（セットリンク用・曲名とアーティストを自動検索）</button><button type="button" data-kind="csv-plain">CSV（セットリンク用・自動検索なし）</button><button type="button" data-picker>動画を選んでCSV書き出し…</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">「自動検索」は曲名とアーティストを毎回ネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま、1曲約3秒）。「自動検索なし」は動画名から曲名を作ってすぐ書き出します（アーティストは「なし」）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
     const out = section.querySelector('[data-status]'), status = t => { out.textContent = t; };
+    section.querySelector('[data-picker]').onclick = () => openPicker();
     section.querySelectorAll('button[data-kind]').forEach(b => b.onclick = async () => {
       const all = section.querySelectorAll('button[data-kind]'); all.forEach(x => x.disabled = true);
       try { await run(b.dataset.kind, status); } catch (e) { status(e.message || '書き出せませんでした。'); } finally { all.forEach(x => x.disabled = false); }
