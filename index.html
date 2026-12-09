@@ -1,5 +1,32 @@
 <!doctype html>
-<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 17:22:02 / 元: https://sroku4310-alt.github.io --><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="offline-prelude">(() => {
+<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 17:22:02 / 元: https://sroku4310-alt.github.io --><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="pon-public-api.js">(() => {
+  // オフライン版・アプリ版・GitHub版でも、同時操作や共有リンクは公開サイトの接続サービスを使う
+  const PUBLIC = 'https://live-pon-am.netlify.app';
+  if (location.origin === PUBLIC) return;
+  window.PON_PUBLIC_ORIGIN = PUBLIC;
+  const LOCAL_ONLY = /^\/api\/(host|info)(\/|$)/; // PC接続セット(LAN)専用
+  const target = value => {
+    try {
+      const url = new URL(String(value), location.href);
+      if (url.origin !== location.origin || !url.pathname.startsWith('/api/') || LOCAL_ONLY.test(url.pathname)) return null;
+      // アプリ版は内蔵サーバーが公開サイトへ中継するのでそのまま
+      if (window.ponDesktop) return null;
+      return PUBLIC + url.pathname + url.search;
+    } catch { return null; }
+  };
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    if (input instanceof Request) { const t = target(input.url); if (t) input = new Request(t, input); }
+    else { const t = target(input); if (t) input = t; }
+    return nativeFetch(input, init);
+  };
+  const NativeES = window.EventSource;
+  if (NativeES) {
+    const ES = function (url, options) { return new NativeES(target(url) || url, options); };
+    ES.prototype = NativeES.prototype; ES.CONNECTING = 0; ES.OPEN = 1; ES.CLOSED = 2;
+    window.EventSource = ES;
+  }
+})();</script><script data-source="offline-prelude">(() => {
   window.PON_OFFLINE_BUILD = "2026-12-01T08:22:02.611Z";
   const scripts = {}, urls = new Map();
   // Worklets and workers are requested by file name at runtime; serve the embedded copies instead.
@@ -5279,7 +5306,7 @@ function updateReorderUi(){
  }
 }
 function applyTheme(){window.PonTheme.apply(theme)}
-function shortcutFromEvent(event){const key=event.metaKey&&event.altKey&&event.code==='KeyM'?'m':event.key===' '?'space':event.key.toLowerCase();if(['control','alt','shift','meta','dead','process'].includes(key))return '';return [event.ctrlKey?'ctrl':'',event.altKey?'alt':'',event.shiftKey?'shift':'',event.metaKey?'meta':'',key].filter(Boolean).join('+')}
+function shortcutFromEvent(event){const key=event.metaKey&&event.altKey&&event.code==='KeyM'?'m':event.key===' '?'space':String(event.key||'').toLowerCase();if(['control','alt','shift','meta','dead','process'].includes(key))return '';return [event.ctrlKey?'ctrl':'',event.altKey?'alt':'',event.shiftKey?'shift':'',event.metaKey?'meta':'',key].filter(Boolean).join('+')}
 function shortcutDisplay(value){if(!value)return '未設定';const names={ctrl:'Ctrl',alt:'Alt',shift:'Shift',meta:'Command',escape:'Esc',space:'Space',arrowleft:'←',arrowright:'→',arrowup:'↑',arrowdown:'↓'};return value.split('+').map(part=>names[part]||(part.length===1?part.toUpperCase():part)).join(' + ')}
 function effectiveShortcut(id){if(id.startsWith('pattern-pad:'))return window.PonWorkspace?.shortcut(id)||'';if(Object.prototype.hasOwnProperty.call(shortcuts,id))return shortcuts[id];if(id.startsWith('pad:'))return keys[Number(id.slice(4))]||'';return id==='button:stop'?'escape':id==='button:toggleMixerSmart'?'alt+meta+m':''}
 function shortcutActionId(element){if(element.dataset.padAction)return element.dataset.padAction;if(element.closest('#shortcutDialog'))return '';if(element.id)return (element.matches('button')?'button:':element.matches('a')?'link:':element.matches('summary')?'summary:':'control:')+element.id;const card=element.closest('#grid .card');if(card){const i=[...$('grid').children].indexOf(card);if(element.matches('.pad'))return window.PonWorkspace?.actionId(banks[active],i)||'pad:'+i;const buttons=[...card.querySelectorAll('button')];return 'pad-control:'+i+':'+buttons.indexOf(element)}const tabs=element.closest('#tabs');if(tabs)return 'pad-tab:'+[...tabs.children].indexOf(element);const bgmTabs=element.closest('#bgmTabs');if(bgmTabs){const group=element.closest('.bgm-tab-group');return 'bgm-tab:'+[...bgmTabs.children].indexOf(group)+':'+[...group.querySelectorAll('button')].indexOf(element)}const item=element.closest('.bgm-item');if(item){const list=bgmRuntime().list;return 'bgm-item:'+Number(item.dataset.trackIndex)+':'+[...item.querySelectorAll('button,a,summary,input[type=checkbox]')].indexOf(element)}const text=(window.PonI18n?.sourceLabel(element)||element.getAttribute('aria-label')||element.textContent||element.title||element.type||element.tagName).trim().replace(/\s+/g,' ').slice(0,70);const peers=[...document.querySelectorAll('button,a[href],summary,input[type=checkbox]')].filter(node=>!node.id&&!node.closest('#shortcutDialog')&&(window.PonI18n?.sourceLabel(node)||node.getAttribute('aria-label')||node.textContent||node.title||node.type||node.tagName).trim().replace(/\s+/g,' ').slice(0,70)===text);return 'click:'+text+':'+peers.indexOf(element)}
@@ -8941,7 +8968,7 @@ body.mixer-window{margin:0;background:#252b29;color:#e1e8e4}
       $('remotePermissions').disabled=true;
       $('remoteStart').disabled=true;$('remoteShare').disabled=true;say('操作受付を開始しています…');
       const current={code:$('remoteCode').value.trim().toUpperCase(),host:crypto.randomUUID()};
-      try{const data=await request({...current,op:'start',state:snapshot(),permissions});current.id=data.id;session=current;$('remoteCode').value=current.code;const url=new URL('controller.html',location.href);url.search=location.search;url.hash=new URLSearchParams({code:current.code,id:current.id}).toString();$('remoteShareUrl').value=url.href;ui(true);poll(current);}
+      try{const data=await request({...current,op:'start',state:snapshot(),permissions});current.id=data.id;session=current;$('remoteCode').value=current.code;const url=new URL('controller.html',window.PON_PUBLIC_ORIGIN?window.PON_PUBLIC_ORIGIN+'/':location.href);url.search=location.search;url.hash=new URLSearchParams({code:current.code,id:current.id}).toString();$('remoteShareUrl').value=url.href;ui(true);poll(current);}
       catch(error){say(error.message);}
       finally{$('remotePermissions').disabled=!!session;$('remoteStart').disabled=false;$('remoteShare').disabled=false;}
     };
@@ -10302,7 +10329,7 @@ function syncPermissionInputs() {
 }
 for (const input of permissionInputs) input.onchange = syncPermissionInputs;
 syncPermissionInputs();
-const shareUrl = token => new URL('reality-view.html#' + token, location.href).href;
+const shareUrl = token => new URL('reality-view.html#' + token, window.PON_PUBLIC_ORIGIN ? window.PON_PUBLIC_ORIGIN + '/' : location.href).href;
 const summary = permissions => PERMISSIONS.filter(p => permissions?.[p.key]).map(p => p.label.replace(/（.*?）|を見る$|を見て、ジャンプする$|・メモを書く・外す$|を書き出す$/g, '')).join('・');
 
 function renderShares(shares) {
@@ -12279,7 +12306,7 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     a.download = `PON-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`;
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
-  window.PonDiagnostics = { report, events: () => [...events] };
+  window.PonDiagnostics = { report, events: () => [...events], log: add };
   const mount = () => {
     const dialog = document.getElementById('personalizationDialog');
     if (!dialog || dialog.querySelector('#ponReportButton')) return !!dialog;
@@ -12292,5 +12319,134 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
   };
   if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
 })();
+</script><script data-source="pon-bgm-recover.js">
+// YouTubeの埋め込みが再生直後に読み込み直されて黒くなる・止まる症状からの自動復帰と記録。
+// ・iframeが読み込み直された（DOMの付け替えなど）→ プレーヤーを作り直して続きから再生
+// ・再生中に操作なしで「未開始」に戻った → 同じく作り直して続きから再生
+// ・iframeが移動された時は、どこから移動されたかを不具合レポートに記録
+(() => {
+  if (typeof window.createBgmPlayer !== 'function' || typeof window.handleBgmState !== 'function') return;
+  const log = (...a) => window.PonDiagnostics?.log?.(...a);
+  const stackOf = () => (new Error().stack || '').split('\n').slice(2, 7).map(l => (l.match(/at (?:async )?([^\s(]+)/) || [])[1] || '').filter(Boolean).join(' ← ');
+  const isYT = n => n && n.nodeType === 1 && (n.matches?.('iframe[src*="youtube"]') || n.querySelector?.('iframe[src*="youtube"]'));
+  for (const name of ['append', 'appendChild', 'prepend', 'insertBefore', 'after', 'before', 'replaceWith', 'replaceChildren']) {
+    const proto = name === 'appendChild' || name === 'insertBefore' ? Node.prototype : Element.prototype, fn = proto[name];
+    if (typeof fn !== 'function') continue;
+    proto[name] = function (...args) {
+      try { if (args.some(n => n?.isConnected && isYT(n)) || ((name === 'replaceWith' || name === 'replaceChildren') && isYT(this))) log('YouTube枠の移動', name, stackOf()); } catch {}
+      return fn.apply(this, args);
+    };
+  }
+  const info = new Map(); // key: pattern#i → {pos, at, playing, tries, lastTry}
+  const key = (pattern, i) => pattern?.name + '#' + pattern?.videos?.[i];
+  const position = (pattern, i) => { const r = info.get(key(pattern, i)); return r ? r.pos + (r.playing ? (performance.now() - r.at) / 1000 : 0) : 0; };
+  function recover(pattern, i, why) {
+    const runtime = bgmRuntime(pattern), id = pattern.videos[i];
+    if (i < 0 || !id || !runtime.autoplay[i]) return;
+    const r = info.get(key(pattern, i)) || {};
+    const resumeFrom = position(pattern, i); r.state = undefined; r.playing = false; r.pos = resumeFrom;
+    const now = performance.now();
+    if (r.lastTry && now - r.lastTry < 60000 && r.tries >= 2) { log('自動復帰を中止', `${pattern.name} #${i + 1}（1分以内に2回失敗）`); if (pattern === bgm) bgmSay('動画を再生できませんでした。もう一度▶を押してください。'); return; }
+    r.tries = r.lastTry && now - r.lastTry < 60000 ? (r.tries || 0) + 1 : 1; r.lastTry = now; info.set(key(pattern, i), r);
+    const resumeAt = Math.max(0, resumeFrom - 0.5);
+    log('自動復帰', `${pattern.name} #${i + 1} ${why} → ${resumeAt.toFixed(1)}秒から再生`);
+    const old = runtime.players[i], frame = runtime.hosts[i] || old?.getIframe?.();
+    runtime.players[i] = null; runtime.ready[i] = false;
+    const host = document.createElement('div'); host.dataset.bgmVideo = i;
+    try { if (frame?.isConnected) frame.replaceWith(host); else runtime.list?.querySelector(`.bgm-item[data-track-index="${i}"] .bgm-frame`)?.replaceChildren(host); } catch {}
+    try { old?.destroy?.(); } catch {}
+    runtime.hosts[i] = host;
+    createBgmPlayer(pattern, i, id, runtime.epoch, true);
+    const until = now + 15000;
+    const seek = setInterval(() => {
+      const j = pattern.videos.indexOf(id), p = runtime.players[j];
+      if (performance.now() > until || j < 0) return clearInterval(seek);
+      if (runtime.ready[j] && p?.seekTo) { clearInterval(seek); if (resumeAt > 1) try { p.seekTo(resumeAt, true); } catch {} }
+    }, 200);
+  }
+  const baseCreate = window.createBgmPlayer;
+  window.createBgmPlayer = function (pattern, i, id, token, autoplay) {
+    const result = baseCreate.apply(this, arguments);
+    const runtime = bgmRuntime(pattern), until = performance.now() + 20000;
+    const wait = setInterval(() => {
+      const j = pattern.videos.indexOf(id), p = runtime.players[j];
+      if (performance.now() > until || j < 0 || token !== runtime.epoch) return clearInterval(wait);
+      if (!runtime.ready[j]) return;
+      clearInterval(wait);
+      const frame = p?.getIframe?.();
+      if (!frame || frame.__ponWatch) return;
+      frame.__ponWatch = true;
+      frame.addEventListener('load', () => {
+        const k = pattern.videos.indexOf(id);
+        if (runtime.players[k] !== p || token !== runtime.epoch) return;
+        log('YouTube枠の再読み込み', `${pattern.name} #${k + 1}`);
+        if (runtime.autoplay[k]) setTimeout(() => { if (runtime.players[k] === p) recover(pattern, k, '枠が読み込み直された'); }, 300);
+      });
+    }, 200);
+    return result;
+  };
+  const baseState = window.handleBgmState;
+  window.handleBgmState = function (pattern, i, token, event) {
+    try {
+      const runtime = bgmRuntime(pattern), k = key(pattern, i), r = info.get(k) || {}, prev = r.state;
+      if (token === runtime.epoch) {
+        if (event.data === 1) { r.pos = Number(event.target?.getCurrentTime?.()) || r.pos || 0; r.at = performance.now(); r.playing = true; }
+        else if (r.playing) { r.pos = position(pattern, i); r.playing = false; }
+        r.state = event.data; info.set(k, r);
+        if (prev === 1 && event.data === -1 && runtime.autoplay[i]) setTimeout(() => { if (runtime.autoplay[i] && runtime.players[i] === event.target && info.get(k)?.state === -1) recover(pattern, i, '再生中に未開始へ戻った'); }, 800);
+      }
+    } catch {}
+    return baseState.apply(this, arguments);
+  };
+})();
 </script>
-</body></html>
+<script data-source="pon-text-scale.js">
+// 文字サイズ一括変更：全てのスタイルの font-size に倍率（--pon-text-scale）を掛ける。設定 → 「文字の大きさ」
+(() => {
+  const KEY = 'pon-text-scale', root = document.documentElement;
+  const read = () => { try { const v = parseFloat(localStorage.getItem(KEY)); return v >= 0.6 && v <= 2.5 ? v : 1; } catch { return 1; } };
+  let scale = read();
+  const apply = v => { scale = v; root.style.setProperty('--pon-text-scale', String(v)); try { localStorage.setItem(KEY, String(v)); } catch {} };
+  apply(scale);
+  const base = document.createElement('style');
+  base.dataset.ponTextScale = '';
+  base.textContent = 'html{font-size:calc(16px * var(--pon-text-scale,1))}:where(button,input,select,textarea){font-size:calc(13.333px * var(--pon-text-scale,1))}';
+  document.head.prepend(base);
+  const SCALABLE = /^(?!.*--pon-text-scale)(?=.*\d)(?=.*(px|rem|pt|vw|vh|vmin|vmax|cm|mm|in)\b)/;
+  const fix = style => {
+    const v = style?.getPropertyValue?.('font-size');
+    if (v && SCALABLE.test(v)) style.setProperty('font-size', `calc((${v}) * var(--pon-text-scale,1))`, style.getPropertyPriority('font-size'));
+  };
+  const done = new WeakSet();
+  const walk = rules => { for (const r of rules) { if (r.style) fix(r.style); if (r.cssRules) walk(r.cssRules); } };
+  const sheet = s => { if (!s || done.has(s)) return; try { walk(s.cssRules); done.add(s); } catch {} };
+  const scan = (node = document) => {
+    for (const s of document.styleSheets) sheet(s);
+    node.querySelectorAll?.('[style*="font-size"]').forEach(el => fix(el.style));
+    if (node.nodeType === 1 && node.style) fix(node.style);
+  };
+  scan();
+  let queued = new Set(), frame = 0;
+  new MutationObserver(list => {
+    for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) { queued.add(n); if (n.tagName === 'LINK') n.addEventListener('load', () => sheet(n.sheet), { once: true }); }
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; const nodes = queued; queued = new Set(); for (const s of document.styleSheets) sheet(s); nodes.forEach(n => { if (n.isConnected) scan(n); }); });
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  window.PonTextScale = { get: () => scale, set: v => apply(Math.min(2.5, Math.max(0.6, Number(v) || 1))) };
+  const mount = () => {
+    const dialog = document.getElementById('personalizationDialog');
+    if (!dialog || dialog.querySelector('#ponTextScale')) return !!dialog;
+    const section = document.createElement('section');
+    section.className = 'personalization-section';
+    section.innerHTML = '<h3>文字の大きさ</h3><p class="hint">画面の全ての文字の大きさを変えます（この端末に保存されます）。</p><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><input id="ponTextScale" type="range" min="60" max="200" step="5" style="flex:1;min-width:160px" aria-label="文字の大きさ"><output id="ponTextScaleValue" style="min-width:4em;text-align:right"></output><button id="ponTextScaleReset" type="button">100%に戻す</button></div>';
+    const range = section.querySelector('#ponTextScale'), out = section.querySelector('#ponTextScaleValue');
+    const show = () => { range.value = Math.round(scale * 100); out.textContent = Math.round(scale * 100) + '%'; };
+    range.oninput = () => { window.PonTextScale.set(range.value / 100); show(); };
+    section.querySelector('#ponTextScaleReset').onclick = () => { window.PonTextScale.set(1); show(); };
+    show();
+    dialog.querySelector('.personalization-heading')?.after(section) ?? dialog.append(section);
+    return true;
+  };
+  if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
+  addEventListener('storage', e => { if (e.key === KEY) { apply(read()); const r = document.getElementById('ponTextScale'); if (r) { r.value = Math.round(scale * 100); r.nextElementSibling.textContent = r.value + '%'; } } });
+})();
+</script></body></html>
