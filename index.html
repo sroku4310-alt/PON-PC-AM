@@ -12480,17 +12480,25 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     if (!dialog || dialog.querySelector('#ponTextScale')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section';
-    section.innerHTML = '<h3>文字の大きさ</h3><p class="hint">画面の全ての文字の大きさを変えます（この端末に保存されます）。</p><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><input id="ponTextScale" type="range" min="60" max="200" step="5" style="flex:1;min-width:160px" aria-label="文字の大きさ"><output id="ponTextScaleValue" style="min-width:4em;text-align:right"></output><button id="ponTextScaleReset" type="button">100%に戻す</button></div>';
-    const range = section.querySelector('#ponTextScale'), out = section.querySelector('#ponTextScaleValue');
-    const show = () => { range.value = Math.round(scale * 100); out.textContent = Math.round(scale * 100) + '%'; };
-    range.oninput = () => { window.PonTextScale.set(range.value / 100); show(); };
-    section.querySelector('#ponTextScaleReset').onclick = () => { window.PonTextScale.set(1); show(); };
+    section.innerHTML = '<h3>文字の大きさ</h3><p class="hint">画面の全ての文字の大きさを変えます（この端末に保存されます）。</p><div class="pon-text-presets" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"><button type="button" data-v="85">小</button><button type="button" data-v="100">中（標準）</button><button type="button" data-v="125">大</button><button type="button" data-v="150">特大</button></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><input id="ponTextScale" type="range" min="60" max="200" step="5" style="flex:1;min-width:160px" aria-label="文字の大きさ"><label style="display:inline-flex;align-items:center;gap:4px"><input id="ponTextScaleNumber" type="number" min="60" max="200" step="1" inputmode="numeric" style="width:5em;text-align:right" aria-label="文字の大きさ（%）">%</label></div>';
+    const range = section.querySelector('#ponTextScale'), num = section.querySelector('#ponTextScaleNumber'), presets = [...section.querySelectorAll('.pon-text-presets button')];
+    const show = () => {
+      const v = Math.round(scale * 100);
+      range.value = v; if (document.activeElement !== num) num.value = v;
+      presets.forEach(b => { const on = Number(b.dataset.v) === v; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('primary', on); });
+    };
+    const set = v => { window.PonTextScale.set(v / 100); show(); };
+    range.oninput = () => set(Number(range.value));
+    presets.forEach(b => b.onclick = () => set(Number(b.dataset.v)));
+    num.oninput = () => { const v = Number(num.value); if (v >= 60 && v <= 200) set(v); };
+    num.onchange = () => { const v = Math.min(200, Math.max(60, Math.round(Number(num.value) || 100))); num.value = v; set(v); };
+    num.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); num.onchange(); } };
     show();
     dialog.querySelector('.personalization-heading')?.after(section) ?? dialog.append(section);
     return true;
   };
   if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
-  addEventListener('storage', e => { if (e.key === KEY) { apply(read()); const r = document.getElementById('ponTextScale'); if (r) { r.value = Math.round(scale * 100); r.nextElementSibling.textContent = r.value + '%'; } } });
+  addEventListener('storage', e => { if (e.key === KEY) { apply(read()); const r = document.getElementById('ponTextScale'), n = document.getElementById('ponTextScaleNumber'); if (r) r.value = Math.round(scale * 100); if (n) n.value = Math.round(scale * 100); } });
 })();
 </script><script data-source="pon-video-export.js">
 // パターンに追加した動画の一覧を CSV / Excel(.xlsx) / PDF で書き出す。設定 → 「動画リストの書き出し」
