@@ -12524,10 +12524,35 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
   }
   const HEAD = ['パターン', '番号', '動画名', 'URL', '動画ID', '音量(%)'];
   const cells = r => [r.pattern, r.no, r.name, r.url, r.id, r.volume];
+  // セットリンク取り込み用CSV（テンプレートと同じ列・UTF-8・見出しあり）
+  const SETLINK_HEAD = ['曲名', 'フリガナ', 'アーティスト', 'アーティストフリガナ', 'ジャンル', 'タグ1', 'タグ2', 'タグ3', 'タグ4', 'タグ5', 'カラオケ音源のYoutubeURL', '使用音源', '歌唱キー', '歌った回数', '熟練度', '備考', 'メモ'];
+  const kana = t => /^[ぁ-ゖァ-ヺー\s・ー!！?？、。ゃゅょっ]+$/.test(t) ? t.replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60)) : '';
+  function splitTitle(raw) {
+    // 例：「【カラオケ】夜に駆ける / YOASOBI【ガイドなし】」→ 曲名「夜に駆ける」アーティスト「YOASOBI」
+    let t = String(raw || '').normalize('NFKC')
+      .replace(/[【\[(（<＜《「『]?[^【\]）)>＞》」』]*?(カラオケ|karaoke|off ?vocal|オフボーカル|ガイド|instrumental|インスト|歌詞付き|歌詞|lyrics|ニコカラ|原曲キー|キー[+\-−]?\d*|on ?vocal|MV|PV|full|フル|ver\.?)[^【\]）)>＞》」』]*?[】\])）>＞》」』]/gi, ' ')
+      .replace(/(^|\s)(カラオケ|karaoke|off ?vocal|オフボーカル|ニコカラ|instrumental|インスト|歌詞付き)(?=\s|$)/gi, ' ')
+      .replace(/\s+/g, ' ').trim();
+    const m = t.match(/^(.+?)\s*(?:\s\/\s|／|\s[-–—]\s|\s?\/\s?)\s*(.+)$/);
+    let song = m ? m[1] : t, artist = m ? m[2] : '';
+    const quoted = t.match(/[「『](.+?)[」』]/);
+    if (!m && quoted) { song = quoted[1]; artist = t.replace(quoted[0], ' ').replace(/\s+/g, ' ').trim(); }
+    artist = artist.replace(/(カラオケ|karaoke|off ?vocal|オフボーカル|ニコカラ|instrumental|インスト|歌詞付き)/gi, ' ');
+    return { song: song.trim() || String(raw || ''), artist: artist.replace(/^[\s\-–—/／]+|[\s\-–—/／]+$/g, '').trim() };
+  }
   function csv(list) {
     const q = v => { v = String(v ?? ''); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const text = [HEAD, ...list.map(cells)].map(r => r.map(q).join(',')).join('\r\n') + '\r\n';
-    return new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' });
+    const byId = new Map();
+    for (const r of list) { const e = byId.get(r.id); if (e) { if (!e.patterns.includes(r.pattern)) e.patterns.push(r.pattern); } else byId.set(r.id, { ...r, patterns: [r.pattern] }); }
+    const lines = [...byId.values()].map(r => {
+      const failed = r.name.startsWith('（');
+      const { song, artist } = failed ? { song: r.id, artist: '' } : splitTitle(r.name);
+      const tags = [...r.patterns, ...(window.PonSongSearch?.isFavorite(r.id) ? ['お気に入り'] : [])].slice(0, 5);
+      while (tags.length < 5) tags.push('');
+      return [song, kana(song), artist, kana(artist), '', ...tags, r.url, 'YouTube', '', '', '', '', failed ? '' : r.name];
+    });
+    const text = [SETLINK_HEAD, ...lines].map(r => r.map(q).join(',')).join('\n') + '\n';
+    return new Blob([text], { type: 'text/csv;charset=utf-8' });
   }
   // --- 最小の .xlsx 書き出し（無圧縮ZIP）---
   const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -12589,8 +12614,8 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
   async function run(kind, status) {
     const list = await rows(status);
     if (!list.length) { status('パターンに動画がありません。'); return; }
-    const base = `PON-動画リスト-${stamp()}`;
-    if (kind === 'csv') save(csv(list), base + '.csv');
+    const base = `PON-videos-${stamp()}`;
+    if (kind === 'csv') save(csv(list), `PON-setlink-${stamp()}.csv`);
     else if (kind === 'xlsx') save(xlsx(list), base + '.xlsx');
     else pdf(list);
     status(`${list.length}本の動画を書き出しました。`);
@@ -12601,7 +12626,7 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     if (!dialog || dialog.querySelector('#ponVideoExport')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section'; section.id = 'ponVideoExport';
-    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSVで保存</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint" role="status" aria-live="polite" data-status></p>';
+    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSVで保存（セットリンク取り込み用）</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint" role="status" aria-live="polite" data-status></p>';
     const out = section.querySelector('[data-status]'), status = t => { out.textContent = t; };
     section.querySelectorAll('button[data-kind]').forEach(b => b.onclick = async () => {
       const all = section.querySelectorAll('button[data-kind]'); all.forEach(x => x.disabled = true);
