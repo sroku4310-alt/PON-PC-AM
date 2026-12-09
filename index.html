@@ -12549,7 +12549,7 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
       const { song, artist } = failed ? { song: r.id, artist: '' } : splitTitle(r.name);
       const tags = [...r.patterns, ...(window.PonSongSearch?.isFavorite(r.id) ? ['お気に入り'] : [])].slice(0, 5);
       while (tags.length < 5) tags.push('');
-      return [song, kana(song), artist, kana(artist), '', ...tags, r.url, 'YouTube', '', '', '', '', failed ? '' : r.name];
+      return [song, kana(song), 'なし', 'なし', 'PON', ...tags, r.url, 'YouTube', '', '', '', '', failed ? '' : r.name].map(v => String(v ?? '').trim() || 'なし');
     });
     const text = [SETLINK_HEAD, ...lines].map(r => r.map(q).join(',')).join('\n') + '\n';
     return new Blob([text], { type: 'text/csv;charset=utf-8' });
