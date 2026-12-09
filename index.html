@@ -12556,36 +12556,62 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
       sc.src = url + '&callback=' + cb; document.head.append(sc);
     });
   }
-  const pick = (names, raw) => {
-    const whole = flat(raw); let best = '';
-    for (let n of names) {
-      n = String(n || '').replace(/\s*[(（\[][^)）\]]*(feat|ft\.|live|ver|version|remaster|edit|mix|カラオケ|instrumental|tv|size)[^)）\]]*[)）\]]\s*/gi, ' ').trim();
-      const f = flat(n);
-      if (f.length >= 2 && whole.includes(f) && f.length > flat(best).length) best = n;
+  const strip = n => String(n || '').replace(/\s*[(（\[][^)）\]]*(feat|ft\.|live|ver|version|remaster|edit|mix|カラオケ|instrumental|tv|size)[^)）\]]*[)）\]]\s*/gi, ' ').trim();
+  const pick = (records, raw) => {
+    const whole = flat(raw); let best = null, score = -1;
+    for (const r of records) {
+      const title = strip(r.title), f = flat(title);
+      if (f.length < 2 || !whole.includes(f)) continue;
+      const a = flat(r.artist), sc = f.length * 10 + (a.length >= 2 && whole.includes(a) ? 1000 : 0);
+      if (sc > score) { score = sc; best = { title, artist: String(r.artist || '').trim() }; }
     }
     return best;
   };
   async function itunes(term, raw) {
     const gap = 3200 - (Date.now() - lastItunes); if (gap > 0) await wait(gap); lastItunes = Date.now();
     const d = await jsonp('https://itunes.apple.com/search?media=music&entity=song&country=JP&lang=ja_jp&limit=15&term=' + encodeURIComponent(term));
-    return pick((d?.results || []).map(r => r.trackName), raw);
+    return pick((d?.results || []).map(r => ({ title: r.trackName, artist: r.artistName })), raw);
   }
   async function musicbrainz(term, raw) {
     const gap = 1100 - (Date.now() - lastMb); if (gap > 0) await wait(gap); lastMb = Date.now();
     try {
       const r = await fetch('https://musicbrainz.org/ws/2/recording?fmt=json&limit=15&query=' + encodeURIComponent(term), { signal: AbortSignal.timeout(8000), headers: { Accept: 'application/json' } });
-      if (!r.ok) return '';
-      return pick(((await r.json())?.recordings || []).map(x => x.title), raw);
-    } catch { return ''; }
+      if (!r.ok) return null;
+      return pick(((await r.json())?.recordings || []).map(x => ({ title: x.title, artist: (x['artist-credit'] || []).map(a => (a.name || '') + (a.joinphrase || '')).join('') })), raw);
+    } catch { return null; }
   }
   async function officialTitle(raw, guess) {
-    if (cache[raw]) return cache[raw];
+    const hit = cache[raw];
+    if (hit && typeof hit === 'object' && hit.title) return hit;
     const cleaned = guess.cleaned, terms = [...new Set([guess.artist ? guess.song + ' ' + guess.artist : '', guess.song, cleaned].map(t => t.trim().slice(0, 80)).filter(t => t.length >= 2))].slice(0, 2);
-    let found = '';
+    let found = null;
     for (const t of terms) { found = await itunes(t, raw); if (found) break; }
     if (!found) found = await musicbrainz(terms[0] || raw, raw);
     if (found) { cache[raw] = found; saveCache(); }
     return found;
+  }
+  // アーティストの読み（カタカナ）：かなだけの名前はそのまま、それ以外は日本語版ウィキペディア冒頭の（よみ）から
+  const READ_KEY = 'pon-artist-reading-cache';
+  let readings = {}; try { readings = JSON.parse(localStorage.getItem(READ_KEY) || '{}') || {}; } catch {}
+  const toKata = t => t.replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
+  async function artistReading(name) {
+    name = String(name || '').trim();
+    if (!name) return '';
+    const direct = kana(name); if (direct) return direct.replace(/\s+/g, '');
+    if (readings[name]) return readings[name];
+    let reading = '';
+    for (const title of [...new Set([name, name.split(/\s*(?:&|＆|×|,|、| feat\.?| ft\.?| with )\s*/i)[0]])]) {
+      try {
+        const r = await fetch('https://ja.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&format=json&origin=*&titles=' + encodeURIComponent(title), { signal: AbortSignal.timeout(8000) });
+        if (!r.ok) continue;
+        const pages = Object.values((await r.json())?.query?.pages || {});
+        const text = String(pages[0]?.extract || '').slice(0, 200);
+        const m = text.match(/^[^（(]{0,60}[（(]\s*([ぁ-ゖァ-ヺー・ 　]{2,})/);
+        if (m) { reading = toKata(m[1]).replace(/[\s・　]+/g, ''); break; }
+      } catch {}
+    }
+    if (reading) { readings[name] = reading; try { localStorage.setItem(READ_KEY, JSON.stringify(readings)); } catch {} }
+    return reading;
   }
   async function csv(list, status) {
     const q = v => { v = String(v ?? ''); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
@@ -12596,11 +12622,15 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     for (const [n, r] of items.entries()) {
       const failed = r.name.startsWith('（');
       const guess = failed ? { song: r.id, artist: '', cleaned: '' } : splitTitle(r.name);
-      let song = guess.song;
-      if (lookup && !failed) { status?.(`曲名をネットで確認中… ${n + 1} / ${items.length}（見つかった曲は次回からすぐ終わります）`); const hit = await officialTitle(r.name, guess); if (hit) song = hit; }
+      let song = guess.song, artist = '', artistKana = '';
+      if (lookup && !failed) {
+        status?.(`曲名・アーティストをネットで確認中… ${n + 1} / ${items.length}（見つかった曲は次回からすぐ終わります）`);
+        const hit = await officialTitle(r.name, guess);
+        if (hit) { song = hit.title; artist = hit.artist; if (artist) artistKana = await artistReading(artist); }
+      }
       const tags = [...r.patterns, ...(window.PonSongSearch?.isFavorite(r.id) ? ['お気に入り'] : [])].slice(0, 5);
       while (tags.length < 5) tags.push('');
-      lines.push([song, kana(song), 'なし', 'ナシ', 'PON', ...tags, r.url, 'YouTube', '0', '0', '0', '', failed ? '' : r.name].map(v => String(v ?? '').trim() || 'なし'));
+      lines.push([song, kana(song), artist || 'なし', artistKana || 'ナシ', 'PON', ...tags, r.url, 'YouTube', '0', '0', '0', '', failed ? '' : r.name].map(v => String(v ?? '').trim() || 'なし'));
     }
     const text = [SETLINK_HEAD, ...lines].map(r => r.map(q).join(',')).join('\n') + '\n';
     return new Blob([text], { type: 'text/csv;charset=utf-8' });
@@ -12677,7 +12707,7 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     if (!dialog || dialog.querySelector('#ponVideoExport')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section'; section.id = 'ponVideoExport';
-    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSVで保存（セットリンク取り込み用）</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">CSVは毎回、曲名をネットで調べて正式な曲名に直します（見つからない曲は動画名から作った曲名のまま）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
+    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSVで保存（セットリンク取り込み用）</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">CSVは毎回、曲名とアーティストをネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
     const out = section.querySelector('[data-status]'), status = t => { out.textContent = t; };
     section.querySelectorAll('button[data-kind]').forEach(b => b.onclick = async () => {
       const all = section.querySelectorAll('button[data-kind]'); all.forEach(x => x.disabled = true);
