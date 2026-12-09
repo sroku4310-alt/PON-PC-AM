@@ -12613,11 +12613,10 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     if (reading) { readings[name] = reading; try { localStorage.setItem(READ_KEY, JSON.stringify(readings)); } catch {} }
     return reading;
   }
-  async function csv(list, status) {
+  async function csv(list, status, lookup = true) {
     const q = v => { v = String(v ?? ''); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const byId = new Map();
     for (const r of list) { const e = byId.get(r.id); if (e) { if (!e.patterns.includes(r.pattern)) e.patterns.push(r.pattern); } else byId.set(r.id, { ...r, patterns: [r.pattern] }); }
-    const lookup = true; // CSV作成時は毎回ネットで確認
     const items = [...byId.values()], lines = [];
     for (const [n, r] of items.entries()) {
       const failed = r.name.startsWith('（');
@@ -12696,7 +12695,8 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     const list = await rows(status);
     if (!list.length) { status('パターンに動画がありません。'); return; }
     const base = `PON-videos-${stamp()}`;
-    if (kind === 'csv') save(await csv(list, status), `PON-setlink-${stamp()}.csv`);
+    if (kind === 'csv') save(await csv(list, status, true), `PON-setlink-${stamp()}.csv`);
+    else if (kind === 'csv-plain') save(await csv(list, status, false), `PON-setlink-plain-${stamp()}.csv`);
     else if (kind === 'xlsx') save(xlsx(list), base + '.xlsx');
     else pdf(list);
     status(`${list.length}本の動画を書き出しました。`);
@@ -12707,7 +12707,7 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
     if (!dialog || dialog.querySelector('#ponVideoExport')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section'; section.id = 'ponVideoExport';
-    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSVで保存（セットリンク取り込み用）</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">CSVは毎回、曲名とアーティストをネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
+    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSV（セットリンク用・曲名とアーティストを自動検索）</button><button type="button" data-kind="csv-plain">CSV（セットリンク用・自動検索なし）</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">「自動検索」は曲名とアーティストを毎回ネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま、1曲約3秒）。「自動検索なし」は動画名から曲名を作ってすぐ書き出します（アーティストは「なし」）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
     const out = section.querySelector('[data-status]'), status = t => { out.textContent = t; };
     section.querySelectorAll('button[data-kind]').forEach(b => b.onclick = async () => {
       const all = section.querySelectorAll('button[data-kind]'); all.forEach(x => x.disabled = true);
