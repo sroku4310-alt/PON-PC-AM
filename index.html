@@ -1,5 +1,28 @@
 <!doctype html>
-<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 17:22:02 / 元: https://sroku4310-alt.github.io --><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="pon-public-api.js">(() => {
+<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 17:22:02 / 元: https://sroku4310-alt.github.io --><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="pon-song-search-core.js">
+// 曲検索（パターン内の動画名）とお気に入り（★）の共通部分。お気に入りは動画IDでこの端末に保存。
+window.PonSongSearch = (() => {
+  const KEY = 'pon-favorites', subs = new Set();
+  let fav = new Set(), ver = 0;
+  const load = text => { try { fav = new Set(JSON.parse(text || '[]')); } catch { fav = new Set(); } };
+  try { load(localStorage.getItem(KEY)); } catch {}
+  const notify = () => { ver++; subs.forEach(f => { try { f(); } catch {} }); };
+  const norm = t => String(t || '').normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60)).replace(/\s+/g, ' ').trim();
+  const matches = (title, q) => { const t = norm(title); return norm(q).split(' ').filter(Boolean).every(w => t.includes(w)); };
+  const toggle = id => { fav.has(id) ? fav.delete(id) : fav.add(id); try { localStorage.setItem(KEY, JSON.stringify([...fav])); } catch {} notify(); };
+  const stars = new Set();
+  const starButton = (id, title) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'pon-fav-star'; b.dataset.id = id;
+    b.sync = () => { const on = fav.has(id); b.textContent = on ? '★' : '☆'; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); b.title = on ? 'お気に入りから外す' : 'お気に入りに登録'; b.setAttribute('aria-label', b.title + (title ? '：' + title : '')); };
+    b.sync(); b.onclick = e => { e.preventDefault(); e.stopPropagation(); toggle(id); };
+    return b;
+  };
+  subs.add(() => document.querySelectorAll('.pon-fav-star').forEach(b => b.sync?.()));
+  addEventListener('storage', e => { if (e.key === KEY) { load(e.newValue); notify(); } });
+  return { norm, matches, isFavorite: id => fav.has(id), toggle, starButton, version: () => ver, onChange: f => subs.add(f), list: () => [...fav] };
+})();
+</script><script data-source="pon-public-api.js">(() => {
   // オフライン版・アプリ版・GitHub版でも、同時操作や共有リンクは公開サイトの接続サービスを使う
   const PUBLIC = 'https://live-pon-am.netlify.app';
   if (location.origin === PUBLIC) return;
@@ -7840,6 +7863,15 @@ action.onclick = async () => {
     playlistPattern = bgmPatterns[Number(patternSelect.value)] || null;
     menuSignature = ''; syncPlaylist();
   };
+  // 曲検索・お気に入り（パターン内の動画が対象）
+  const playlistSearch = document.createElement('div');
+  playlistSearch.className = 'pon-song-search pad-playlist-search';
+  playlistSearch.innerHTML = '<input type="search" placeholder="曲名で検索（全パターン）" aria-label="プレイリストの曲を検索"><label class="pon-fav-only"><input type="checkbox"> ★のみ</label>';
+  menuPanel.insertBefore(playlistSearch, menu.querySelector('.pad-playlist-list'));
+  const playlistQuery = playlistSearch.querySelector('input[type=search]'), playlistFavOnly = playlistSearch.querySelector('input[type=checkbox]');
+  playlistQuery.oninput = playlistFavOnly.onchange = () => { menuSignature = ''; syncPlaylist(); };
+  playlistQuery.onkeydown = e => { if (e.key === 'Escape' && playlistQuery.value) { e.stopPropagation(); playlistQuery.value = ''; menuSignature = ''; syncPlaylist(); } };
+  window.PonSongSearch?.onChange(() => { menuSignature = ''; syncPlaylist(); });
   function setMenu(open) {
     menuPanel.hidden = !open;
     menuToggle.setAttribute('aria-expanded', String(open));
@@ -7871,7 +7903,8 @@ action.onclick = async () => {
     if (!bgmPatterns.includes(playlistPattern)) playlistPattern = null;
     const source = playlistPattern || context.source;
     const index = source === context.source ? context.index : -1;
-    const signature = JSON.stringify([bgmPatterns.map(p => p.name), bgmPatterns.indexOf(source), source.videos, source.titles, index, queuedKey]);
+    const songSearch = window.PonSongSearch, query = playlistQuery.value.trim(), favOnly = playlistFavOnly.checked;
+    const signature = JSON.stringify([bgmPatterns.map(p => p.name), bgmPatterns.indexOf(source), source.videos, source.titles, index, queuedKey, query, favOnly, query ? bgmPatterns.map(p => p.titles) : 0, songSearch?.version()]);
     if (signature === menuSignature) return;
     menuSignature = signature;
     patternSelect.replaceChildren(...bgmPatterns.map((p, i) => new Option(p.name, String(i))));
@@ -7883,7 +7916,13 @@ action.onclick = async () => {
       empty.textContent = 'BGMにYouTubeリンクを追加してください。';
       list.append(empty);
     }
-    source.videos.forEach((id, i) => {
+    const entries = [];
+    if (query) { [source, ...bgmPatterns.filter(p => p !== source)].forEach(p => p.videos.forEach((id, i) => entries.push([p, id, i]))); }
+    else source.videos.forEach((id, i) => entries.push([source, id, i]));
+    const shown = entries.filter(([p, id, i]) => (!favOnly || songSearch?.isFavorite(id)) && (!query || songSearch?.matches(p.titles[i] || '', query)));
+    if (source.videos.length && !shown.length) { const empty = document.createElement('p'); empty.textContent = query ? '「' + query + '」に一致する曲はありません。' : 'お気に入り（★）の曲はまだありません。'; list.append(empty); }
+    shown.forEach(([source, id, i]) => {
+      const index = source === context.source ? context.index : -1;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'pad-playlist-track';
@@ -7891,7 +7930,7 @@ action.onclick = async () => {
       const isNext = queued?.pattern === source && queued.id === id;
       button.classList.toggle('is-standby', isNext);
       const title = document.createElement('span');
-      title.textContent = String(i + 1).padStart(2, '0') + ' · ' + (source.titles[i] || 'YouTube動画');
+      title.textContent = (query && source !== (playlistPattern || context.source) ? '［' + source.name + '］' : '') + String(i + 1).padStart(2, '0') + ' · ' + (source.titles[i] || 'YouTube動画');
       const thumbnail = document.createElement('img');
       thumbnail.className = 'pad-playlist-thumbnail';
       thumbnail.src = 'https://i.ytimg.com/vi/' + encodeURIComponent(id) + '/default.jpg';
@@ -7906,7 +7945,11 @@ action.onclick = async () => {
         title.prepend(badge);
       }
       button.onclick = () => requestPlaylistSelection(source, i);
-      list.append(button);
+      if (songSearch) {
+        const row = document.createElement('div'); row.className = 'pad-playlist-row';
+        row.append(button, songSearch.starButton(id, source.titles[i]));
+        list.append(row);
+      } else list.append(button);
     });
   }
   // Rapid clicks: selections run one at a time and only the most recent click is carried out, so a
@@ -12448,5 +12491,187 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
   };
   if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
   addEventListener('storage', e => { if (e.key === KEY) { apply(read()); const r = document.getElementById('ponTextScale'); if (r) { r.value = Math.round(scale * 100); r.nextElementSibling.textContent = r.value + '%'; } } });
+})();
+</script><script data-source="pon-video-export.js">
+// パターンに追加した動画の一覧を CSV / Excel(.xlsx) / PDF で書き出す。設定 → 「動画リストの書き出し」
+(() => {
+  const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
+  const save = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+  async function title(id) {
+    try {
+      const r = await fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id) + '&format=json', { signal: AbortSignal.timeout(6000) });
+      if (r.ok) { const d = await r.json(); if (typeof d.title === 'string') return d.title.trim(); }
+    } catch {}
+    return '';
+  }
+  async function rows(status) {
+    const patterns = typeof bgmPatterns !== 'undefined' ? bgmPatterns : [];
+    const out = [];
+    for (const [pi, p] of patterns.entries()) for (const [i, id] of (p.videos || []).entries()) {
+      let name = (p.titles?.[i] || '').trim();
+      if (!name) { status?.(`動画名を取得中…（${p.name} ${i + 1}本目）`); name = await title(id); if (name && p.titles) p.titles[i] = name.slice(0, 200); }
+      out.push({ pattern: p.name || `パターン ${pi + 1}`, no: i + 1, name: name || '（動画名を取得できませんでした）', url: 'https://www.youtube.com/watch?v=' + id, id, volume: Number.isFinite(p.volumes?.[i]) ? p.volumes[i] : '' });
+    }
+    return out;
+  }
+  const HEAD = ['パターン', '番号', '動画名', 'URL', '動画ID', '音量(%)'];
+  const cells = r => [r.pattern, r.no, r.name, r.url, r.id, r.volume];
+  function csv(list) {
+    const q = v => { v = String(v ?? ''); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    const text = [HEAD, ...list.map(cells)].map(r => r.map(q).join(',')).join('\r\n') + '\r\n';
+    return new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' });
+  }
+  // --- 最小の .xlsx 書き出し（無圧縮ZIP）---
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = b => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  function zip(files) {
+    const enc = new TextEncoder(), parts = [], dir = []; let offset = 0;
+    for (const [name, text] of files) {
+      const n = enc.encode(name), d = enc.encode(text), c = crc32(d);
+      const h = new DataView(new ArrayBuffer(30)); h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint32(14, c, true); h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true);
+      parts.push(h, n, d);
+      const e = new DataView(new ArrayBuffer(46)); e.setUint32(0, 0x02014b50, true); e.setUint16(4, 20, true); e.setUint16(6, 20, true); e.setUint16(8, 0x0800, true); e.setUint32(16, c, true); e.setUint32(20, d.length, true); e.setUint32(24, d.length, true); e.setUint16(28, n.length, true); e.setUint32(42, offset, true);
+      dir.push(e, n); offset += 30 + n.length + d.length;
+    }
+    const size = dir.reduce((a, x) => a + (x.byteLength ?? x.length), 0);
+    const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, size, true); end.setUint32(16, offset, true);
+    return new Blob([...parts, ...dir, end], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+  const x = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+  const col = i => String.fromCharCode(65 + i);
+  function sheet(list) {
+    const row = (vals, r, style) => `<row r="${r}">` + vals.map((v, i) => typeof v === 'number' ? `<c r="${col(i)}${r}"${style}><v>${v}</v></c>` : `<c r="${col(i)}${r}" t="inlineStr"${style}><is><t xml:space="preserve">${x(v)}</t></is></c>`).join('') + '</row>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="18" customWidth="1"/><col min="2" max="2" width="7" customWidth="1"/><col min="3" max="3" width="60" customWidth="1"/><col min="4" max="4" width="45" customWidth="1"/><col min="5" max="5" width="15" customWidth="1"/><col min="6" max="6" width="9" customWidth="1"/></cols><sheetData>'
+      + row(HEAD, 1, ' s="1"') + list.map((r, i) => row(cells(r), i + 2, '')).join('') + `</sheetData><autoFilter ref="A1:F${list.length + 1}"/></worksheet>`;
+  }
+  function xlsx(list) {
+    const groups = [['全パターン', list]], used = new Set(['全パターン']);
+    for (const name of [...new Set(list.map(r => r.pattern))]) {
+      let n = name.replace(/[\\\/?*\[\]:]/g, ' ').slice(0, 28).trim() || 'パターン', k = n, j = 2;
+      while (used.has(k)) k = n.slice(0, 25) + ' (' + j++ + ')';
+      used.add(k); groups.push([k, list.filter(r => r.pattern === name)]);
+    }
+    const files = [
+      ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + groups.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') + '</Types>'],
+      ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+      ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + groups.map(([n], i) => `<sheet name="${x(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') + '</sheets>' + '</workbook>'],
+      ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + groups.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') + `<Relationship Id="rId${groups.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+      ['xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDE6F5"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
+      ...groups.map(([, l], i) => [`xl/worksheets/sheet${i + 1}.xml`, sheet(l)])
+    ];
+    return zip(files);
+  }
+  function pdf(list) {
+    const w = window.open('', '_blank');
+    if (!w) throw Error('ポップアップがブロックされました。許可してから再度押してください。');
+    const by = [...new Set(list.map(r => r.pattern))];
+    w.document.write(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>PON 動画リスト ${stamp()}</title><style>
+      body{font-family:"Hiragino Sans","Yu Gothic","Meiryo",sans-serif;color:#111;margin:24px;font-size:11pt}
+      h1{font-size:16pt;margin:0 0 4px}.meta{color:#666;font-size:9pt;margin-bottom:16px}h2{font-size:12.5pt;margin:18px 0 6px;border-left:4px solid #5b6fd6;padding-left:8px}
+      table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{border:1px solid #ccc;padding:5px 7px;text-align:left;vertical-align:top;word-break:break-all}
+      th{background:#eef1fa;font-size:9.5pt}td.n{width:3em;text-align:right}td.u{font-size:8.5pt;color:#335}col.n{width:3.5em}col.u{width:34%}col.v{width:4.5em}
+      .hint{background:#fff8d6;border:1px solid #e8d77a;padding:8px 10px;margin-bottom:14px;font-size:10pt}@media print{.hint{display:none}body{margin:0}tr{break-inside:avoid}}
+    </style></head><body><div class="hint">印刷画面の「送信先」で「PDFに保存」を選ぶとPDFとしてダウンロードできます。</div>
+    <h1>PON 動画リスト</h1><div class="meta">${new Date().toLocaleString('ja-JP')} ・ ${by.length}パターン / ${list.length}本</div>
+    ${by.map(name => `<h2>${x(name)}</h2><table><colgroup><col class="n"><col><col class="u"><col class="v"></colgroup><thead><tr><th>番号</th><th>動画名</th><th>URL</th><th>音量</th></tr></thead><tbody>${list.filter(r => r.pattern === name).map(r => `<tr><td class="n">${r.no}</td><td>${x(r.name)}</td><td class="u">${x(r.url)}</td><td>${r.volume === '' ? '' : r.volume + '%'}</td></tr>`).join('')}</tbody></table>`).join('')}
+    </body></html>`);
+    w.document.close();
+    setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
+  }
+  async function run(kind, status) {
+    const list = await rows(status);
+    if (!list.length) { status('パターンに動画がありません。'); return; }
+    const base = `PON-動画リスト-${stamp()}`;
+    if (kind === 'csv') save(csv(list), base + '.csv');
+    else if (kind === 'xlsx') save(xlsx(list), base + '.xlsx');
+    else pdf(list);
+    status(`${list.length}本の動画を書き出しました。`);
+  }
+  window.PonVideoExport = { run, rows, csv, xlsx };
+  const mount = () => {
+    const dialog = document.getElementById('personalizationDialog');
+    if (!dialog || dialog.querySelector('#ponVideoExport')) return !!dialog;
+    const section = document.createElement('section');
+    section.className = 'personalization-section'; section.id = 'ponVideoExport';
+    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSVで保存</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint" role="status" aria-live="polite" data-status></p>';
+    const out = section.querySelector('[data-status]'), status = t => { out.textContent = t; };
+    section.querySelectorAll('button[data-kind]').forEach(b => b.onclick = async () => {
+      const all = section.querySelectorAll('button[data-kind]'); all.forEach(x => x.disabled = true);
+      try { await run(b.dataset.kind, status); } catch (e) { status(e.message || '書き出せませんでした。'); } finally { all.forEach(x => x.disabled = false); }
+    });
+    dialog.querySelector('.personalization-heading')?.after(section) ?? dialog.append(section);
+    return true;
+  };
+  if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
+})();
+</script><script data-source="pon-song-search.js">
+// BGMの動画リストに曲検索とお気に入り（★）を追加。他のパターンで一致した曲はボタンで移動できる。
+(() => {
+  const S = window.PonSongSearch;
+  if (!S) return;
+  const css = document.createElement('style');
+  css.textContent = `.pon-song-search{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
+.pon-song-search input[type=search]{flex:1;min-width:180px;padding:8px 12px;border-radius:999px;border:1px solid var(--border,#ffffff33);background:var(--panel,#0003);color:inherit;font:inherit}
+.pon-fav-only{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer}
+.pon-song-count{color:var(--muted,#aab);font-size:.85em}
+.pon-song-other{display:flex;flex-wrap:wrap;gap:6px;width:100%}.pon-song-other:empty{display:none}
+.pon-song-other button{padding:4px 10px;font-size:.85em}
+.bgm-item.pon-search-hidden{display:none!important}
+.pon-fav-star{flex:none;min-width:2.2em;padding:4px 8px;line-height:1;color:#ffd75e;background:transparent;border:1px solid var(--border,#ffffff33);border-radius:999px;cursor:pointer}
+.pon-fav-star.is-on{background:#ffd75e22;border-color:#ffd75e88}
+#padPlaylist .pad-playlist-row{display:flex;align-items:center;gap:6px}#padPlaylist .pad-playlist-row .pad-playlist-track{flex:1;min-width:0}
+#padPlaylist .pad-playlist-search{margin:6px 0}`;
+  document.head.append(css);
+  let bar, query, favOnly, count, other, frame = 0;
+  function apply() {
+    frame = 0;
+    if (typeof bgm === 'undefined' || typeof bgmRuntime !== 'function') return;
+    const list = bgmRuntime(bgm)?.list; if (!list) return;
+    const q = query.value.trim(), f = favOnly.checked;
+    let shown = 0, total = 0;
+    list.querySelectorAll('.bgm-item').forEach(item => {
+      const i = Number(item.dataset.trackIndex), id = bgm.videos[i];
+      if (!id) return;
+      total++;
+      const controls = item.querySelector('.bgm-item-controls');
+      let star = item.querySelector('.pon-fav-star');
+      if (star && star.dataset.id !== id) { star.remove(); star = null; }
+      if (!star && controls) controls.prepend(S.starButton(id, bgm.titles[i]));
+      const title = bgm.titles[i] || item.querySelector('.bgm-item-title')?.textContent || '';
+      const ok = (!f || S.isFavorite(id)) && (!q || S.matches(title, q));
+      item.classList.toggle('pon-search-hidden', !ok);
+      if (ok) shown++;
+    });
+    count.textContent = q || f ? `${shown} / ${total}曲` : '';
+    other.replaceChildren();
+    if (q && typeof bgmPatterns !== 'undefined') bgmPatterns.forEach((p, pi) => {
+      if (p === bgm) return;
+      const n = p.videos.filter((id, i) => (!f || S.isFavorite(id)) && S.matches(p.titles[i] || '', q)).length;
+      if (!n) return;
+      const b = document.createElement('button'); b.type = 'button';
+      b.textContent = `「${p.name}」に${n}曲 →`;
+      b.onclick = () => { if (typeof switchBgmPattern === 'function') switchBgmPattern(pi); schedule(); };
+      other.append(b);
+    });
+  }
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(apply); };
+  function mount() {
+    const host = document.getElementById('bgmList');
+    if (!host) return false;
+    if (bar?.isConnected) return true;
+    bar = document.createElement('div');
+    bar.className = 'pon-song-search';
+    bar.innerHTML = '<input type="search" placeholder="パターン内の曲を検索（曲名の一部）" aria-label="パターン内の曲を検索"><label class="pon-fav-only"><input type="checkbox"> ★お気に入りのみ</label><span class="pon-song-count" aria-live="polite"></span><div class="pon-song-other"></div>';
+    host.before(bar);
+    [query, favOnly] = bar.querySelectorAll('input'); count = bar.querySelector('.pon-song-count'); other = bar.querySelector('.pon-song-other');
+    query.oninput = favOnly.onchange = schedule;
+    query.onkeydown = e => { if (e.key === 'Escape' && query.value) { e.stopPropagation(); query.value = ''; schedule(); } };
+    new MutationObserver(schedule).observe(host, { childList: true, subtree: true });
+    schedule();
+    return true;
+  }
+  S.onChange(() => bar && schedule());
+  if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
+  setInterval(() => { if (!bar?.isConnected) mount(); else if (query.value || favOnly.checked) schedule(); }, 2000);
 })();
 </script></body></html>
