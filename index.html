@@ -27,6 +27,7 @@ window.PonSongSearch = (() => {
   const PUBLIC = 'https://live-pon-am.netlify.app';
   if (location.origin === PUBLIC) return;
   window.PON_PUBLIC_ORIGIN = PUBLIC;
+  const RELAY = 'https://pon-activation.netlify.app/relay';
   const LOCAL_ONLY = /^\/api\/(host|info)(\/|$)/; // PC接続セット(LAN)専用
   const target = value => {
     try {
@@ -34,7 +35,8 @@ window.PonSongSearch = (() => {
       if (url.origin !== location.origin || !url.pathname.startsWith('/api/') || LOCAL_ONLY.test(url.pathname)) return null;
       // アプリ版は内蔵サーバーが公開サイトへ中継するのでそのまま
       if (window.ponDesktop) return null;
-      return PUBLIC + url.pathname + url.search;
+      // GitHub版など：公開サイトは別サイトからの直接接続を受け付けないので、中継サーバー経由にする
+      return RELAY + url.pathname + url.search;
     } catch { return null; }
   };
   const nativeFetch = window.fetch.bind(window);
