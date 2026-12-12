@@ -5459,7 +5459,7 @@ setupPanelVisibility();setupDawRouting();setupCustomization();setupPersonalizati
   panel.className = 'audio-editor';
   panel.innerHTML = `<div class="audio-editor-heading"><strong>波形 / 再生範囲</strong><output id="audioLength"></output></div>
     <p class="audio-help">波形の描画データは PON/WaveCash に保存します。音声ごとの編集設定は PON-AudioFiles 内のJSONから読み込みます。元の音声ファイルは変更しません。</p>
-    <p id="audioStatus" role="status">音声を読み込み中…</p>
+    <p id="audioStatus" role="status">音声を読み込み中…</p><p id="audioLoudness" class="audio-help" aria-live="polite"></p>
     <fieldset id="audioControls" disabled><div class="audio-wave-wrap"><canvas id="audioWave" width="900" height="180" aria-label="波形。クリックでその位置から試聴。再生中も移動できます。上端のS/E、中央のX-IN/X-OUT、下端のIN/OUTをドラッグして編集"></canvas><div id="audioPlayhead" class="audio-playhead" aria-hidden="true" hidden><span></span></div><output id="audioPlayTime" class="audio-play-time" aria-live="off" hidden>0:00.0</output></div>
     <div class="audio-times"><label>Start (S) / 秒<input id="audioStart" type="number" min="0" step="0.1"></label><label>End (E) / 秒<input id="audioEnd" type="number" min="0" step="0.1"></label></div>
     <div class="audio-fades">${['In','Out'].map((side,i)=>`<section><div class="audio-fade-title"><strong>フェード${i?'アウト':'イン'}</strong><output id="audioPresetLabel${side}">リニア</output></div><div class="audio-fade-fields"><label>${i?'開始位置':'終了位置'} / 秒<input id="audioFade${side}" type="number" min="0" step="0.1"></label><label>フェードタイプ<select id="audioPreset${side}"><option value="linear">リニア</option><option value="slow">スロー → クイック</option><option value="fast">クイック → スロー</option><option value="smooth">スムーズ（S字）</option></select></label></div></section>`).join('')}</div>
@@ -5515,7 +5515,7 @@ setupPanelVisibility();setupDawRouting();setupCustomization();setupPersonalizati
   function fitFades(){const length=draft.end-draft.start;draft.crossfade=Math.min(draft.crossfade||0,Math.floor(length*5)/10);const total=draft.fadeIn+draft.fadeOut;if(total>length){draft.fadeIn*=length/total;draft.fadeOut*=length/total;}}
   async function open(){
     const token=++generation;stopPreview();buffer=null;draft=null;changed=false;$('audioControls').disabled=true;$('save').disabled=true;message('波形を読み込み中…');
-    try{const files=window.PonAudioFiles?.current,slot=slots[editing],file=await (await audioDir.getFileHandle(slot.file)).getFile();const [decoded,saved]=await Promise.all([decode(file),slot.audioEditId?request(slot.audioEditId,slot.file,files):null]);if(token!==generation||!dialog.open)return;buffer=decoded;draft=saved?structuredClone(saved):defaults();if(draft.end>buffer.duration+1/buffer.sampleRate)throw Error('音声の長さが変わっています。元のファイルを確認してください。');const waveData=await files?.waveform?.(file,buffer);if(token!==generation||!dialog.open)return;peaks=waveData?.peaks||Array.from({length:600},(_,i)=>{let peak=0;for(let c=0;c<buffer.numberOfChannels;c++){const data=buffer.getChannelData(c),from=Math.floor(i*data.length/600),to=Math.floor((i+1)*data.length/600);for(let j=from;j<to;j++)peak=Math.max(peak,Math.abs(data[j]));}return peak;});$('audioControls').disabled=false;$('save').disabled=false;let converted=false;for(const side of ['In','Out']){const key=side==='In'?'inCurve':'outCurve',name=saved?detectPreset(draft[key],side):'linear',curve=presetCurve(name,side);$('audioPreset'+side).value=name;if(saved&&draft[key].some((value,i)=>Math.abs(value-curve[i])>1e-6)){draft[key]=curve;converted=true;}}changed=converted;message(waveData?.warning||(converted?'手描きカーブを最も近いフェードパターンへ変換しました。':'元の音声ファイルは変更されません。'));draw();}catch(e){if(token===generation)message(e.message);}
+    try{const files=window.PonAudioFiles?.current,slot=slots[editing],file=await (await audioDir.getFileHandle(slot.file)).getFile();const [decoded,saved]=await Promise.all([decode(file),slot.audioEditId?request(slot.audioEditId,slot.file,files):null]);if(token!==generation||!dialog.open)return;buffer=decoded;draft=saved?structuredClone(saved):defaults();try{window.PonLoudness?.show(buffer,()=>draft);}catch{}if(draft.end>buffer.duration+1/buffer.sampleRate)throw Error('音声の長さが変わっています。元のファイルを確認してください。');const waveData=await files?.waveform?.(file,buffer);if(token!==generation||!dialog.open)return;peaks=waveData?.peaks||Array.from({length:600},(_,i)=>{let peak=0;for(let c=0;c<buffer.numberOfChannels;c++){const data=buffer.getChannelData(c),from=Math.floor(i*data.length/600),to=Math.floor((i+1)*data.length/600);for(let j=from;j<to;j++)peak=Math.max(peak,Math.abs(data[j]));}return peak;});$('audioControls').disabled=false;$('save').disabled=false;let converted=false;for(const side of ['In','Out']){const key=side==='In'?'inCurve':'outCurve',name=saved?detectPreset(draft[key],side):'linear',curve=presetCurve(name,side);$('audioPreset'+side).value=name;if(saved&&draft[key].some((value,i)=>Math.abs(value-curve[i])>1e-6)){draft[key]=curve;converted=true;}}changed=converted;message(waveData?.warning||(converted?'手描きカーブを最も近いフェードパターンへ変換しました。':'元の音声ファイルは変更されません。'));draw();}catch(e){if(token===generation)message(e.message);}
   }
   for(const [id,key] of [['Start','start'],['End','end'],['FadeIn','fadeInEnd'],['FadeOut','fadeOutStart']])$('audio'+id).addEventListener('change',()=>{const value=rounded($('audio'+id).valueAsNumber);if(!Number.isFinite(value)){draw();return;}const gap=Math.min(.1,buffer.duration);if(key==='start')draft.start=Math.max(0,Math.min(draft.end-gap,value));else if(key==='end')draft.end=Math.max(draft.start+gap,Math.min(buffer.duration,value));else if(key==='fadeInEnd')draft.fadeIn=Math.max(0,Math.min(draft.end-draft.fadeOut,value)-draft.start);else draft.fadeOut=Math.max(0,draft.end-Math.max(draft.start+draft.fadeIn,value));fitFades();change();});
   $('audioCrossfade').onchange=()=>{const value=$('audioCrossfade').valueAsNumber;if(Number.isFinite(value)){draft.crossfade=Math.max(0,rounded(value));fitFades();change();}else draw();};
@@ -6238,7 +6238,7 @@ setupPanelVisibility();setupDawRouting();setupCustomization();setupPersonalizati
   // follows silence so an idle panel costs nothing.
   function tick() {
     frame = 0;
-    if (!$('settings').open) return;
+    if (!$('settings').open && !window.PonFxPopout?.isOpen('eq')) return;
     const spectrum = levels(pointsFor(geometry().width));
     const signal = !!spectrum && spectrum.some(level => level > FLOOR);
     if (signal || hadSignal) plot(get(currentSlot), signal ? spectrum : null);
@@ -13035,5 +13035,196 @@ html:not(.pon-admin-session) #padDock .pad-dock-menu-wrap{display:none}
   S.onChange(() => bar && schedule());
   if (!mount()) { const t = setInterval(() => { if (mount()) clearInterval(t); }, 1000); }
   setInterval(() => { if (!bar?.isConnected) mount(); else if (query.value || favOnly.checked) schedule(); }, 2000);
+})();
+</script><script data-source="pon-loudness.js">
+// PAD設定：読み込んだ音源のラウドネス（ITU-R BS.1770-4 / EBU R128 の積分ラウドネス LUFS）とピークを表示
+(() => {
+  function kFilter(fs) {
+    let K = Math.tan(Math.PI * 1681.974450955533 / fs), Q = 0.7071752369554196, Vh = Math.pow(10, 3.999843853973347 / 20), Vb = Math.pow(Vh, 0.4996667741545416);
+    let a0 = 1 + K / Q + K * K;
+    const shelf = [(Vh + Vb * K / Q + K * K) / a0, 2 * (K * K - Vh) / a0, (Vh - Vb * K / Q + K * K) / a0, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0];
+    K = Math.tan(Math.PI * 38.13547087602444 / fs); Q = 0.5003270373238773; a0 = 1 + K / Q + K * K;
+    const hp = [1, -2, 1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0];
+    return [shelf, hp];
+  }
+  // 100msごとのK特性二乗和（全チャンネル合計）とサンプルピーク
+  function analyse(buffer) {
+    const fs = buffer.sampleRate, seg = Math.max(1, Math.round(fs * 0.1)), n = Math.ceil(buffer.length / seg);
+    const energy = new Float64Array(n), [f1, f2] = kFilter(fs);
+    let peak = 0;
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const x = buffer.getChannelData(c);
+      const w = c >= 3 && buffer.numberOfChannels > 4 ? 1.41 : (c === 3 && buffer.numberOfChannels > 4 ? 0 : 1);
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0;
+      for (let i = 0; i < x.length; i++) {
+        const v = x[i], av = v < 0 ? -v : v; if (av > peak) peak = av;
+        const y = f1[0] * v + f1[1] * x1 + f1[2] * x2 - f1[3] * y1 - f1[4] * y2; x2 = x1; x1 = v;
+        const z = y - 2 * y1 + y2 - f2[3] * z1 - f2[4] * z2; y2 = y1; y1 = y; z2 = z1; z1 = z;
+        energy[(i / seg) | 0] += w * z * z;
+      }
+    }
+    return { energy, seg, peak, fs, length: buffer.length };
+  }
+  const lufs = ms => -0.691 + 10 * Math.log10(ms);
+  function integrated(a, from = 0, to = a.length / a.fs) {
+    const s0 = Math.max(0, Math.floor(from * 10)), s1 = Math.min(a.energy.length, Math.ceil(to * 10));
+    const blocks = [];
+    for (let i = s0; i + 4 <= s1; i++) blocks.push((a.energy[i] + a.energy[i + 1] + a.energy[i + 2] + a.energy[i + 3]) / (4 * a.seg));
+    if (!blocks.length) { let e = 0; for (let i = s0; i < s1; i++) e += a.energy[i]; const ms = e / Math.max(1, (s1 - s0) * a.seg); return ms > 0 ? lufs(ms) : -Infinity; }
+    const abs = blocks.filter(z => lufs(z) > -70);
+    if (!abs.length) return -Infinity;
+    const rel = lufs(abs.reduce((t, z) => t + z, 0) / abs.length) - 10;
+    const gated = abs.filter(z => lufs(z) > rel);
+    return lufs(gated.reduce((t, z) => t + z, 0) / gated.length);
+  }
+  function shortTermMax(a, from = 0, to = a.length / a.fs) {
+    const s0 = Math.max(0, Math.floor(from * 10)), s1 = Math.min(a.energy.length, Math.ceil(to * 10));
+    let best = -Infinity;
+    for (let i = s0; i + 30 <= s1; i++) { let e = 0; for (let k = 0; k < 30; k++) e += a.energy[i + k]; const v = e / (30 * a.seg); if (v > 0) best = Math.max(best, lufs(v)); }
+    return best;
+  }
+  const fmt = v => Number.isFinite(v) ? v.toFixed(1) : '−∞';
+  let current = null, getDraft = null, timer = 0;
+  function render() {
+    const out = document.getElementById('audioLoudness');
+    if (!out || !current) return;
+    const a = current, dur = a.length / a.fs, d = getDraft?.();
+    const whole = integrated(a), st = shortTermMax(a), peak = a.peak > 0 ? 20 * Math.log10(a.peak) : -Infinity;
+    let text = `ラウドネス（全体）：${fmt(whole)} LUFS　／　最大ショートターム：${fmt(st)} LUFS　／　サンプルピーク：${fmt(peak)} dBFS`;
+    if (d && Number.isFinite(d.start) && Number.isFinite(d.end) && (d.start > 0.05 || d.end < dur - 0.05) && d.end > d.start) text += `\n再生範囲（S〜E）：${fmt(integrated(a, d.start, d.end))} LUFS`;
+    out.textContent = text;
+    out.style.whiteSpace = 'pre-line';
+    out.title = 'ITU-R BS.1770-4 / EBU R128 に基づく積分ラウドネス。配信のBGM・効果音をそろえるときの目安にしてください（YouTubeは約 −14 LUFS）。';
+  }
+  window.PonLoudness = {
+    analyse, integrated,
+    show(buffer, draftGetter) {
+      const out = document.getElementById('audioLoudness');
+      current = null; getDraft = draftGetter;
+      if (out) out.textContent = 'ラウドネスを計測中…';
+      setTimeout(() => { try { current = analyse(buffer); render(); } catch { if (out) out.textContent = 'ラウドネスを計測できませんでした。'; } }, 30);
+    }
+  };
+  document.addEventListener('input', e => { if (current && /^audio(Start|End)$/.test(e.target?.id || '')) { clearTimeout(timer); timer = setTimeout(render, 250); } });
+  document.addEventListener('pointerup', () => { if (current && document.getElementById('settings')?.open) { clearTimeout(timer); timer = setTimeout(render, 250); } });
+})();
+</script><script data-source="pon-fx-popout.js">
+// PADのエフェクト（EQ・GAIN/リミッター・リバーブ・ディレイ・ピッチ）を、それぞれ独立したウィンドウで操作できるようにする。
+// 操作部品そのものを別ウィンドウへ移すので、設定・動作は今まで通り。ウィンドウを閉じると元の場所に戻る。
+(() => {
+  const dialog = document.getElementById('settings');
+  if (!dialog) return;
+  const nativeGet = Document.prototype.getElementById;
+  const open = new Map(); // key → {win, node, holder}
+  // 既存の $('id') が別ウィンドウ内の部品も見つけられるようにする
+  document.getElementById = function (id) {
+    const own = nativeGet.call(document, id);
+    if (own) return own;
+    for (const o of open.values()) { try { const el = nativeGet.call(o.win.document, id); if (el) return el; } catch {} }
+    return null;
+  };
+  const padName = () => { try { return nativeGet.call(document, 'label')?.value || 'PAD'; } catch { return 'PAD'; } };
+  const units = () => {
+    const list = [];
+    dialog.querySelectorAll('.pad-effects-grid > fieldset').forEach(fs => {
+      const legend = fs.querySelector('legend');
+      const name = (legend ? [...legend.childNodes].filter(n => !n.classList?.contains('pon-fx-pop')).map(n => n.textContent).join('') : 'エフェクト').trim().replace(/\s+/g, ' ') || 'エフェクト';
+      const key = fs.classList.contains('pad-eq') ? 'eq' : /リミッター|GAIN/i.test(name) ? 'gain' : /リバーブ/.test(name) ? 'reverb' : /ディレイ/.test(name) ? 'delay' : 'fx' + list.length;
+      list.push({ key, node: fs, name, anchor: legend });
+    });
+    const pitch = dialog.querySelector('section.bgm-pitch:not(.pad-effects)');
+    if (pitch) list.push({ key: 'pitch', node: pitch, name: 'ピッチ', anchor: pitch.querySelector('.bgm-pitch-heading') || pitch.firstElementChild });
+    return list;
+  };
+  const css = document.createElement('style');
+  css.textContent = `.pon-fx-pop{margin-left:8px;padding:2px 8px;font-size:.8em;border-radius:999px;vertical-align:middle;cursor:pointer}
+.pon-fx-holder{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px dashed var(--border,#ffffff44);border-radius:12px;color:var(--muted,#aab);margin:6px 0}
+.pon-fx-holder button{margin-left:auto}`;
+  document.head.append(css);
+  function styles() {
+    return [...document.querySelectorAll('style, link[rel="stylesheet"]')].map(n => n.outerHTML).join('\n');
+  }
+  function title(o) { try { o.win.document.title = `${o.name} — ${padName()}（PON）`; o.win.document.querySelector('.pon-fx-title').textContent = `${o.name}　／　${padName()}`; } catch {} }
+  function restore(key) {
+    const o = open.get(key); if (!o) return;
+    open.delete(key);
+    try { o.holder.replaceWith(document.adoptNode(o.node)); } catch { try { o.holder.replaceWith(o.node); } catch {} }
+    try { if (!o.win.closed) o.win.close(); } catch {}
+    window.PonPadEffects?.draw?.();
+  }
+  function popout(u, pos, quiet) {
+    if (open.has(u.key)) { try { open.get(u.key).win.focus(); } catch {} return true; }
+    const rect = u.node.getBoundingClientRect();
+    const w = Math.round(Math.max(420, Math.min(900, rect.width + 60))), h = Math.round(Math.max(260, Math.min(820, rect.height + 120)));
+    const place = pos ? `,left=${Math.round(pos.left)},top=${Math.round(pos.top)}` : '';
+    const win = window.open('', 'pon-fx-' + u.key, `popup=yes,width=${pos?.width || w},height=${pos?.height || h}${place}`);
+    if (!win) { if (!quiet) alert('ポップアップがブロックされました。このサイトのポップアップを許可してください。'); return false; }
+    const root = document.documentElement;
+    win.document.open();
+    win.document.write(`<!doctype html><html lang="ja" class="${root.className}" style="${root.getAttribute('style') || ''}"><head><meta charset="utf-8"><title>PON</title>${styles()}
+<style>body{margin:0;padding:14px;background:var(--bg,#10171e);color:var(--text,#edf4f5);overflow:auto}.pon-fx-bar{display:flex;align-items:center;gap:8px;margin-bottom:10px}.pon-fx-title{font-weight:700;flex:1}
+fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</style></head><body><div class="pon-fx-bar"><span class="pon-fx-title"></span><button type="button" class="pon-fx-back">元の画面に戻す</button></div><div class="pon-fx-body"></div></body></html>`);
+    win.document.close();
+    const holder = document.createElement('div');
+    holder.className = 'pon-fx-holder';
+    holder.innerHTML = '<span></span><button type="button">ここに戻す</button>';
+    holder.querySelector('span').textContent = `「${u.name}」は別ウィンドウで表示中です。`;
+    holder.querySelector('button').onclick = () => restore(u.key);
+    u.node.replaceWith(holder);
+    win.document.querySelector('.pon-fx-body').append(win.document.adoptNode(u.node));
+    const o = { win, node: u.node, holder, name: u.name };
+    open.set(u.key, o);
+    title(o);
+    win.document.querySelector('.pon-fx-back').onclick = () => restore(u.key);
+    win.addEventListener('pagehide', () => setTimeout(() => { if (open.get(u.key) === o) restore(u.key); }, 0));
+    // 別ウィンドウ内のショートカットキーも本体に届ける（Spaceでの試聴など）
+    win.addEventListener('keydown', e => { if (!e.target.closest?.('input,select,textarea')) document.dispatchEvent(new KeyboardEvent('keydown', e)); });
+    window.PonPadEffects?.draw?.();
+    try { win.dispatchEvent(new Event('resize')); } catch {}
+    return true;
+  }
+  function mount() {
+    for (const u of units()) {
+      if (!u.anchor || u.node.querySelector(':scope .pon-fx-pop')) continue;
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'pon-fx-pop'; b.textContent = '⧉ 別ウィンドウ';
+      b.title = `「${u.name}」を独立したウィンドウで開く`;
+      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); const cur = units().find(x => x.node === u.node) || u; popout(cur); });
+      u.anchor.append(b);
+    }
+  }
+  // 全てのエフェクトを一気にそれぞれのウィンドウへ（画面に並べて配置）
+  function popAll() {
+    const list = units().filter(u => !open.has(u.key));
+    if (!list.length) return;
+    const sw = screen.availWidth || 1440, sh = screen.availHeight || 900, sl = screen.availLeft || 0, st = screen.availTop || 0;
+    const cols = Math.min(3, list.length), rows = Math.ceil(list.length / cols);
+    const cw = Math.floor(sw / cols), ch = Math.floor(sh / rows);
+    let blocked = 0;
+    list.forEach((u, n) => {
+      const big = u.key === 'eq';
+      const pos = { left: sl + (n % cols) * cw, top: st + Math.floor(n / cols) * ch, width: Math.max(420, cw - 12), height: Math.max(big ? 520 : 260, Math.min(ch - 40, big ? 760 : 420)) };
+      if (!popout(u, pos, true)) blocked++;
+    });
+    if (blocked) alert(`${blocked}個のウィンドウがブラウザにブロックされました。アドレス欄の右に出るポップアップのアイコンから「このサイトのポップアップを常に許可」を選んで、もう一度押してください。`);
+  }
+  function restoreAll() { for (const k of [...open.keys()]) restore(k); }
+  function mountAll() {
+    const heading = dialog.querySelector('#padEffectsHeading');
+    if (!heading || heading.querySelector('.pon-fx-all')) return;
+    const all = document.createElement('button');
+    all.type = 'button'; all.className = 'pon-fx-pop pon-fx-all'; all.textContent = '⧉ 全てを別ウィンドウで開く';
+    all.title = 'EQ・GAIN/リミッター・リバーブ・ディレイ・ピッチを、それぞれ別のウィンドウで開いて画面に並べます';
+    all.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); popAll(); });
+    const back = document.createElement('button');
+    back.type = 'button'; back.className = 'pon-fx-pop pon-fx-all'; back.textContent = '全て元に戻す';
+    back.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); restoreAll(); });
+    heading.append(all, back);
+  }
+  mount(); mountAll(); setTimeout(() => { mount(); mountAll(); }, 1500);
+  // PAD設定を開き直したら、別ウィンドウのタイトルを今のPAD名に合わせる
+  new MutationObserver(() => { if (dialog.open) for (const o of open.values()) title(o); }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+  addEventListener('pagehide', () => { for (const o of open.values()) { try { o.win.close(); } catch {} } });
+  window.PonFxPopout = { isOpen: key => key ? open.has(key) : open.size > 0, restore, popAll, restoreAll, open: k => { const u = units().find(x => x.key === k); if (u) popout(u); } };
 })();
 </script></body></html>
