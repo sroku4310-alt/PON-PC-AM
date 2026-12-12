@@ -7388,7 +7388,7 @@ importButton.textContent = 'JSONをインポート';
 const linksButton = document.createElement('button');
 linksButton.id = 'exportBgmLinks';
 linksButton.type = 'button';
-linksButton.textContent = 'YouTubeリンクを書き出し';
+linksButton.textContent = '動画URLを書き出し';
 $('deleteBgmTab').after(exportButton, importButton, linksButton);
 const exportLinksSingle = async () => {
   if (!bgm.videos.length) { bgmSay('このパターンには動画がありません。'); return; }
@@ -7400,7 +7400,7 @@ const exportLinksSingle = async () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   let copied = false;
   try { await navigator.clipboard.writeText(text); copied = true; } catch {}
-  bgmSay(`「${bgm.name}」のYouTubeリンク${bgm.videos.length}件をテキストファイルに書き出しました${copied ? '（クリップボードにもコピーしました）' : ''}。`);
+  bgmSay(`「${bgm.name}」の動画URL${bgm.videos.length}件をテキストファイルに書き出しました${copied ? '（クリップボードにもコピーしました）' : ''}。`);
 };
 const fileInput = document.createElement('input');
 fileInput.id = 'bgmPatternFile';
@@ -7541,7 +7541,7 @@ function mergeInto(target, entry) {
   const tracks = []; let added = 0, skipped = 0;
   entry.pattern.videos.forEach((id, i) => {
     const at = target.videos.indexOf(id), title = entry.pattern.titles[i] || '';
-    if (at >= 0) { if (!target.titles[at] && title) target.titles[at] = title; return; }
+    if (at >= 0) { if ((!target.titles[at] || target.titles[at] === 'YouTube動画') && title && title !== 'YouTube動画') target.titles[at] = title; return; }
     if (target.videos.length >= 200) { skipped++; return; }
     target.videos.push(id); target.volumes.push(entry.pattern.volumes[i]); target.titles.push(title);
     tracks[target.videos.length - 1] = entry.tracks[i]; added++;
@@ -7556,11 +7556,12 @@ const exportDialog = document.createElement('dialog');
 exportDialog.className = 'custom-dialog';
 exportDialog.innerHTML = `<h2>BGMパターンを書き出す</h2><p>書き出すパターンにチェックを付けてください。複数選ぶと1つのファイルにまとめます。</p>
 <div class="pon-pick-tools"><button type="button" data-all>全て選択</button><button type="button" data-none>全て解除</button></div><div class="pon-pick-list"></div>
-<div class="actions"><button type="button" data-close>閉じる</button><button type="button" data-links>YouTubeリンクで書き出し</button><button type="button" class="primary" data-json>JSONで書き出し</button></div>`;
+<div class="pon-share-link"><strong>共有リンク</strong>（Discordなどに貼って、クリックした人のPONに追加できます）<div class="pon-pick-tools"><button type="button" data-share="full">共有リンクを発行（設定ごと）</button><button type="button" data-share="videos">共有リンクを発行（動画URLのみ）</button></div><textarea readonly rows="3" data-share-out hidden style="width:100%;font-size:.85em"></textarea><p class="hint" data-share-note></p></div>
+<div class="actions"><button type="button" data-close>閉じる</button><button type="button" data-links>動画URLで書き出し</button><button type="button" class="primary" data-json>JSONで書き出し</button></div>`;
 document.body.append(exportDialog);
 const exportList = exportDialog.querySelector('.pon-pick-list');
 const chosen = () => [...exportList.querySelectorAll('input:checked')].map(c => bgmPatterns[Number(c.value)]).filter(Boolean);
-const syncExport = () => { const n = chosen().length; exportDialog.querySelectorAll('[data-json],[data-links]').forEach(b => b.disabled = !n); };
+const syncExport = () => { const n = chosen().length; exportDialog.querySelectorAll('[data-json],[data-links],[data-share]').forEach(b => b.disabled = !n); };
 exportList.onchange = syncExport;
 exportDialog.querySelector('[data-all]').onclick = () => { exportList.querySelectorAll('input').forEach(c => c.checked = true); syncExport(); };
 exportDialog.querySelector('[data-none]').onclick = () => { exportList.querySelectorAll('input').forEach(c => c.checked = false); syncExport(); };
@@ -7573,6 +7574,7 @@ function openExport() {
     const info = document.createElement('small'); info.textContent = `動画${p.videos.length}本`;
     row.append(box, name, info); return row;
   }));
+  exportDialog.querySelector('[data-share-out]').hidden = true; exportDialog.querySelector('[data-share-note]').textContent = '';
   syncExport(); exportDialog.showModal();
 }
 exportDialog.querySelector('[data-json]').onclick = () => {
@@ -7592,7 +7594,7 @@ exportDialog.querySelector('[data-links]').onclick = async () => {
   download(new Blob([text], { type: 'text/plain;charset=utf-8' }), list.length === 1 ? `PON-BGM-${safeName(list[0].name)}-links.txt` : `PON-BGM-${list.length}patterns-links.txt`);
   let copied = false; try { await navigator.clipboard.writeText(text); copied = true; } catch {}
   exportDialog.close();
-  bgmSay(`${list.length}パターン・${list.reduce((n, p) => n + p.videos.length, 0)}件のYouTubeリンクを書き出しました${copied ? '（クリップボードにもコピーしました）' : ''}。`);
+  bgmSay(`${list.length}パターン・${list.reduce((n, p) => n + p.videos.length, 0)}件の動画URLを書き出しました${copied ? '（クリップボードにもコピーしました）' : ''}。`);
 };
 exportButton.onclick = openExport;
 linksButton.onclick = openExport;
@@ -7609,8 +7611,13 @@ importDialog.querySelector('[data-all]').onclick = () => importList.querySelecto
 importDialog.querySelector('[data-none]').onclick = () => importList.querySelectorAll('input').forEach(c => c.checked = false);
 importDialog.querySelector('[data-close]').onclick = () => importDialog.close();
 async function openImportList(files) {
-  entries = []; const errors = [];
-  for (const f of files) { try { entries.push(...await readEntries(f)); } catch (e) { errors.push(e.message || f.name); } }
+  const list = [], errors = [];
+  for (const f of files) { try { list.push(...await readEntries(f)); } catch (e) { errors.push(e.message || f.name); } }
+  showImport(list, errors);
+}
+function showImport(list, errors = [], heading) {
+  entries = list;
+  importDialog.querySelector('h2').textContent = heading || 'BGMパターンをまとめてインポート';
   importList.replaceChildren(...entries.map((e, i) => {
     const row = document.createElement('label'); row.className = 'pon-pick-row';
     const box = document.createElement('input'); box.type = 'checkbox'; box.value = i; box.checked = true;
@@ -7644,6 +7651,64 @@ go.onclick = async () => {
     bgmSay(`インポートしました：統合${merged}パターン・新規${created}パターン・動画${added}本追加${skipped ? `（上限200本のため${skipped}本は追加できませんでした）` : ''}。` + (saved && !projectDir?.readOnly ? '' : '「設定を保存」で保存してください。'));
   } finally { go.disabled = false; }
 };
+
+// ---- 共有リンク（URLの#以降にパターンを圧縮して入れる。サーバー不要） ----
+const b64u = bytes => { let s = ''; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = text => { const s = atob(text.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((text.length + 3) % 4)); return Uint8Array.from(s, c => c.charCodeAt(0)); };
+async function pack(obj) {
+  const raw = new TextEncoder().encode(JSON.stringify(obj));
+  if (typeof CompressionStream === 'function') {
+    const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    return 'z' + b64u(z);
+  }
+  return 'j' + b64u(raw);
+}
+async function unpack(text) {
+  const bytes = unb64u(text.slice(1));
+  const raw = text[0] === 'z' ? new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : bytes;
+  return JSON.parse(new TextDecoder().decode(raw));
+}
+const shareBase = () => /^https?:$/.test(location.protocol) && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? location.origin + location.pathname : 'https://sroku4310-alt.github.io/PON-PC-AM/';
+exportDialog.querySelectorAll('[data-share]').forEach(button => button.onclick = async () => {
+  const list = chosen(); if (!list.length) return;
+  const out = exportDialog.querySelector('[data-share-out]'), note = exportDialog.querySelector('[data-share-note]');
+  try {
+    const payload = button.dataset.share === 'full'
+      ? { k: 'full', p: list.map(shareEntry) }
+      : { k: 'videos', p: list.map(p => ({ n: p.name, v: [...p.videos], t: p.titles.map(t => String(t || '').slice(0, 120)) })) };
+    const url = shareBase() + '#pon-share=' + await pack(payload);
+    out.value = url; out.hidden = false; out.select();
+    let copied = false; try { await navigator.clipboard.writeText(url); copied = true; } catch {}
+    note.textContent = `${list.length}パターン・動画${list.reduce((n, p) => n + p.videos.length, 0)}本の共有リンクを発行しました（${url.length}文字）${copied ? '。クリップボードにコピーしました' : ''}。` + (url.length > 2000 ? ' ※Discordは1メッセージ2000文字までです。長すぎる場合は「動画URLのみ」にするか、パターンを分けて発行してください。' : '');
+  } catch { note.textContent = '共有リンクを発行できませんでした。'; }
+});
+function entriesFromPayload(payload) {
+  if (payload?.k === 'full' && Array.isArray(payload.p)) return payload.p.map(x => normalizeBgmShare({ version: 1, ...x }));
+  if (payload?.k === 'videos' && Array.isArray(payload.p)) return payload.p.map(x => {
+    const ids = (Array.isArray(x.v) ? x.v : []).filter(id => typeof id === 'string' && /^[\w-]{11}$/.test(id));
+    const uniq = [...new Set(ids)].slice(0, 200);
+    const titles = uniq.map(id => String(x.t?.[ids.indexOf(id)] || '').slice(0, 200));
+    const pattern = { ...defaultBgm(), name: String(x.n || '共有パターン').slice(0, 80) || '共有パターン', videos: uniq, volumes: uniq.map(() => 100), titles };
+    return normalizeBgmShare({ version: 1, pattern, tracks: uniq.map(() => ({ loop: false, fadeIn: 0, fadeOut: 0 })) });
+  });
+  throw Error('unknown');
+}
+async function receiveShare() {
+  const m = location.hash.match(/^#pon-share=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  let list;
+  try { list = entriesFromPayload(await unpack(m[1])); }
+  catch { bgmSay('共有リンクを読み込めませんでした。リンクが途中で切れていないか確認してください。'); return; }
+  history.replaceState(null, '', location.pathname + location.search);
+  const start = Date.now(); let said = false;
+  const wait = () => {
+    if (projectDir) { showImport(list, [], '共有リンクのパターンを追加'); return; }
+    if (Date.now() - start < 600000) { if (!said) { said = true; bgmSay('共有リンクを受け取りました。PONフォルダを選択すると、パターンを追加できます。'); } setTimeout(wait, 1000); }
+  };
+  wait();
+}
+addEventListener('hashchange', receiveShare);
+setTimeout(receiveShare, 800);
 </script><script data-source="pad-dock.js">// Project-backed display controls. Playback remains owned by the soundboard.
 (() => {
   // Periodic syncs only touch the DOM when a value changes, avoiding needless
@@ -11981,6 +12046,7 @@ window.addEventListener('pagehide',()=>stop());
 </script>
 <style data-source="admin-only-ui.css">
 html:not(.pon-admin-session) .bgm-pattern-pitch-settings { display: none !important; }
+html:not(.pon-admin-session) #discordButton { display: none !important; }
 #adminButton.is-admin-mode { box-shadow: 0 0 0 2px var(--accent, #8bc5ff) inset; }
 #adminButton.is-admin-mode::before { content: '●'; margin-right: 6px; color: #67e8ab; font-size: 10px; vertical-align: 1px; }
 </style>
@@ -13226,5 +13292,13 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
   new MutationObserver(() => { if (dialog.open) for (const o of open.values()) title(o); }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
   addEventListener('pagehide', () => { for (const o of open.values()) { try { o.win.close(); } catch {} } });
   window.PonFxPopout = { isOpen: key => key ? open.has(key) : open.size > 0, restore, popAll, restoreAll, open: k => { const u = units().find(x => x.key === k); if (u) popout(u); } };
+})();
+</script><script data-source="discord-admin-only.js">
+// 「Discord通話へ送る」は管理者モードのときだけ使える。ログアウトしたら画面を閉じる。
+(() => {
+  const root = document.documentElement;
+  new MutationObserver(() => {
+    if (!root.classList.contains('pon-admin-session')) { const d = document.getElementById('discordSettings'); if (d?.open) d.close(); }
+  }).observe(root, { attributes: true, attributeFilter: ['class'] });
 })();
 </script></body></html>
