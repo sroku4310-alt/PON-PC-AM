@@ -7388,7 +7388,8 @@ importButton.textContent = 'JSONをインポート';
 const linksButton = document.createElement('button');
 linksButton.id = 'exportBgmLinks';
 linksButton.type = 'button';
-linksButton.textContent = '動画URLを書き出し';
+linksButton.textContent = 'パターン共有 URL/JSON';
+exportButton.hidden = true; importButton.hidden = true; exportButton.style.display = importButton.style.display = 'none';
 $('deleteBgmTab').after(exportButton, importButton, linksButton);
 const exportLinksSingle = async () => {
   if (!bgm.videos.length) { bgmSay('このパターンには動画がありません。'); return; }
@@ -7554,10 +7555,10 @@ style.textContent = `.pon-pick-list{max-height:50vh;overflow:auto;margin:10px 0;
 document.head.append(style);
 const exportDialog = document.createElement('dialog');
 exportDialog.className = 'custom-dialog';
-exportDialog.innerHTML = `<h2>BGMパターンを書き出す</h2><p>書き出すパターンにチェックを付けてください。複数選ぶと1つのファイルにまとめます。</p>
+exportDialog.innerHTML = `<h2>パターン共有 URL/JSON</h2><p>共有・書き出しするパターンにチェックを付けてください。複数選ぶと1つにまとめます。読み込みは「JSONをインポート」から。</p>
 <div class="pon-pick-tools"><button type="button" data-all>全て選択</button><button type="button" data-none>全て解除</button></div><div class="pon-pick-list"></div>
 <div class="pon-share-link"><strong>共有リンク</strong>（Discordなどに貼って、クリックした人のPONに追加できます）<div class="pon-pick-tools"><button type="button" data-share="full">共有リンクを発行（設定ごと）</button><button type="button" data-share="videos">共有リンクを発行（動画URLのみ）</button></div><textarea readonly rows="3" data-share-out hidden style="width:100%;font-size:.85em"></textarea><p class="hint" data-share-note></p></div>
-<div class="actions"><button type="button" data-close>閉じる</button><button type="button" data-links>動画URLで書き出し</button><button type="button" class="primary" data-json>JSONで書き出し</button></div>`;
+<div class="actions"><button type="button" data-close>閉じる</button><button type="button" data-import>JSONをインポート</button><button type="button" data-links>動画URLで書き出し</button><button type="button" class="primary" data-json>JSONで書き出し</button></div>`;
 document.body.append(exportDialog);
 const exportList = exportDialog.querySelector('.pon-pick-list');
 const chosen = () => [...exportList.querySelectorAll('input:checked')].map(c => bgmPatterns[Number(c.value)]).filter(Boolean);
@@ -7566,6 +7567,7 @@ exportList.onchange = syncExport;
 exportDialog.querySelector('[data-all]').onclick = () => { exportList.querySelectorAll('input').forEach(c => c.checked = true); syncExport(); };
 exportDialog.querySelector('[data-none]').onclick = () => { exportList.querySelectorAll('input').forEach(c => c.checked = false); syncExport(); };
 exportDialog.querySelector('[data-close]').onclick = () => exportDialog.close();
+exportDialog.querySelector('[data-import]').onclick = () => { exportDialog.close(); fileInput.value = ''; fileInput.click(); };
 function openExport() {
   exportList.replaceChildren(...bgmPatterns.map((p, i) => {
     const row = document.createElement('label'); row.className = 'pon-pick-row';
