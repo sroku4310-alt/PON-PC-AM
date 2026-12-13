@@ -12978,7 +12978,8 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
   // チェックした動画だけを書き出すウィンドウ
   const picked = new Set();
   let picker;
-  function openPicker() {
+  let pickerOpened = false;
+  function openPicker(kind) {
     const patterns = typeof bgmPatterns !== 'undefined' ? bgmPatterns : [];
     if (!picker) {
       picker = document.createElement('dialog');
@@ -12992,7 +12993,7 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
 #ponExportPicker .pp-item img{width:64px;height:36px;object-fit:cover;border-radius:4px;flex:none}#ponExportPicker .pp-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ponExportPicker .pp-foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 18px}#ponExportPicker .pp-count{margin-right:auto;color:var(--muted,#aab)}
 #ponExportPicker .pp-item.is-hidden{display:none}</style>
-<div class="pp-head"><h2 style="margin:0 0 4px">書き出す動画を選ぶ</h2><p class="hint" style="margin:0">チェックした動画だけをCSVで書き出します。</p></div>
+<div class="pp-head"><h2 style="margin:0 0 4px">書き出す動画を選ぶ</h2><p class="hint" style="margin:0">チェックした動画だけをCSVで書き出します（最初は全部にチェックが付いています）。</p></div>
 <div class="pp-tools"><input type="search" placeholder="曲名で絞り込み" aria-label="曲名で絞り込み"><button type="button" data-all>表示中を全て選択</button><button type="button" data-none>全て解除</button></div>
 <div class="pp-list"></div>
 <p class="hint" role="status" aria-live="polite" data-pstatus style="margin:8px 18px 0"></p>
@@ -13038,6 +13039,8 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
     }));
     for (const k of [...picked]) if (!valid.has(k)) picked.delete(k);
     picker.querySelector('input[type=search]').value = ''; picker.querySelector('[data-pstatus]').textContent = '';
+    if (!pickerOpened) { pickerOpened = true; picker.querySelectorAll('.pp-item input').forEach(c => { c.checked = true; picked.add(c.value); }); }
+    picker.querySelectorAll('.pp-foot [data-kind]').forEach(b => b.classList.toggle('primary', b.dataset.kind === kind));
     picker.syncGroups(); picker.updateCount();
     picker.showModal();
   }
@@ -13047,9 +13050,10 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
     if (!dialog || dialog.querySelector('#ponVideoExport')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section'; section.id = 'ponVideoExport';
-    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSV（セットリンク用・曲名とアーティストを自動検索）</button><button type="button" data-kind="csv-plain">CSV（セットリンク用・自動検索なし）</button><button type="button" data-picker>動画を選んでCSV書き出し…</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">「自動検索」は曲名とアーティストを毎回ネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま、1曲約3秒）。「自動検索なし」は動画名から曲名を作ってすぐ書き出します（アーティストは「なし」）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
+    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSV（セットリンク用・曲名とアーティストを自動検索）</button><button type="button" data-kind="csv-plain">CSV（セットリンク用・自動検索なし）</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">「自動検索」は曲名とアーティストを毎回ネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま、1曲約3秒）。「自動検索なし」は動画名から曲名を作ってすぐ書き出します（アーティストは「なし」）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
     const out = section.querySelector('[data-status]'), status = t => { out.textContent = t; };
-    section.querySelector('[data-picker]').onclick = () => openPicker();
+    // CSVの2つのボタンは、書き出す動画を選ぶウィンドウを開く（最初は全部選択済み）
+    section.querySelectorAll('button[data-kind="csv"],button[data-kind="csv-plain"]').forEach(b => { b.dataset.pick = b.dataset.kind; b.removeAttribute('data-kind'); b.onclick = () => openPicker(b.dataset.pick); });
     section.querySelectorAll('button[data-kind]').forEach(b => b.onclick = async () => {
       const all = section.querySelectorAll('button[data-kind]'); all.forEach(x => x.disabled = true);
       try { await run(b.dataset.kind, status); } catch (e) { status(e.message || '書き出せませんでした。'); } finally { all.forEach(x => x.disabled = false); }
