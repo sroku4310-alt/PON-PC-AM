@@ -12798,7 +12798,7 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
   }
   const HEAD = ['パターン', '番号', '動画名', 'URL', '動画ID', '音量(%)'];
   const cells = r => [r.pattern, r.no, r.name, r.url, r.id, r.volume];
-  // セットリンク取り込み用CSV（テンプレートと同じ列・UTF-8・見出しあり）
+  // 曲リスト用CSV（決まった列・UTF-8・見出しあり）
   const SETLINK_HEAD = ['曲名', 'フリガナ', 'アーティスト', 'アーティストフリガナ', 'ジャンル', 'タグ1', 'タグ2', 'タグ3', 'タグ4', 'タグ5', 'カラオケ音源のYoutubeURL', '使用音源', '歌唱キー', '歌った回数', '熟練度', '備考', 'メモ'];
   const kana = t => /^[ぁ-ゖァ-ヺー\s・ー!！?？、。ゃゅょっ]+$/.test(t) ? t.replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60)) : '';
   function splitTitle(raw) {
@@ -12969,8 +12969,8 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
     const list = await rows(status, only);
     if (!list.length) { status(only ? 'チェックした動画がありません。' : 'パターンに動画がありません。'); return; }
     const base = `PON-videos-${stamp()}`;
-    if (kind === 'csv') save(await csv(list, status, true), `PON-setlink-${stamp()}.csv`);
-    else if (kind === 'csv-plain') save(await csv(list, status, false), `PON-setlink-plain-${stamp()}.csv`);
+    if (kind === 'csv') save(await csv(list, status, true), `PON-songs-${stamp()}.csv`);
+    else if (kind === 'csv-plain') save(await csv(list, status, false), `PON-songs-plain-${stamp()}.csv`);
     else if (kind === 'xlsx') save(xlsx(list), base + '.xlsx');
     else pdf(list);
     status(`${list.length}本の動画を書き出しました。`);
@@ -12995,8 +12995,8 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
 <div class="pp-head"><h2 style="margin:0 0 4px">書き出す動画を選ぶ</h2><p class="hint" style="margin:0">チェックした動画だけをCSVで書き出します。</p></div>
 <div class="pp-tools"><input type="search" placeholder="曲名で絞り込み" aria-label="曲名で絞り込み"><button type="button" data-all>表示中を全て選択</button><button type="button" data-none>全て解除</button></div>
 <div class="pp-list"></div>
-<p class="hint" role="status" aria-live="polite" data-pstatus style="margin:8px 18px 0"></p>
-<div class="pp-foot"><span class="pp-count"></span><button type="button" class="primary" data-kind="csv">自動検索CSVで書き出し</button><button type="button" data-kind="csv-plain">自動検索なしCSVで書き出し</button><button type="button" data-close>閉じる</button></div>`;
+<p class="hint" style="margin:8px 18px 0">「自動検索」は曲名とアーティストを毎回ネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま、1曲約3秒）。「自動検索なし」は動画名から曲名を作ってすぐ書き出します（アーティストは「なし」）。</p><p class="hint" role="status" aria-live="polite" data-pstatus style="margin:8px 18px 0"></p>
+<div class="pp-foot"><span class="pp-count"></span><button type="button" class="primary" data-kind="csv">CSVで書き出し（曲名・アーティストを自動検索）</button><button type="button" data-kind="csv-plain">CSVで書き出し（自動検索なし）</button><button type="button" data-kind="xlsx">Excelで保存</button><button type="button" data-kind="pdf">PDFで保存</button><button type="button" data-close>閉じる</button></div>`;
       document.body.append(picker);
       const listEl = picker.querySelector('.pp-list'), countEl = picker.querySelector('.pp-count'), search = picker.querySelector('input[type=search]'), st = picker.querySelector('[data-pstatus]');
       picker.updateCount = () => { const n = picked.size; countEl.textContent = `${n}本を選択中`; picker.querySelectorAll('[data-kind]').forEach(b => b.disabled = !n); };
@@ -13047,7 +13047,7 @@ html:not(.pon-admin-session):not(.pon-grant-mic) #padDock .pad-dock-menu-wrap{di
     if (!dialog || dialog.querySelector('#ponVideoExport')) return !!dialog;
     const section = document.createElement('section');
     section.className = 'personalization-section'; section.id = 'ponVideoExport';
-    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-kind="csv">CSV（セットリンク用・曲名とアーティストを自動検索）</button><button type="button" data-kind="csv-plain">CSV（セットリンク用・自動検索なし）</button><button type="button" data-picker>動画を選んでCSV書き出し…</button><button type="button" data-kind="xlsx">スプレッドシート（Excel）で保存</button><button type="button" data-kind="pdf">PDFで保存</button></div><p class="hint">「自動検索」は曲名とアーティストを毎回ネットで調べて正式な名前に直します（見つからない曲は動画名から作った曲名のまま、1曲約3秒）。「自動検索なし」は動画名から曲名を作ってすぐ書き出します（アーティストは「なし」）。</p><p class="hint" role="status" aria-live="polite" data-status></p>';
+    section.innerHTML = '<h3>動画リストの書き出し</h3><p class="hint">全パターンに追加した動画の名前・URLを一覧にしてダウンロードします。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-picker>動画を選んで書き出し…</button></div><p class="hint" role="status" aria-live="polite" data-status></p>';
     const out = section.querySelector('[data-status]'), status = t => { out.textContent = t; };
     section.querySelector('[data-picker]').onclick = () => openPicker();
     section.querySelectorAll('button[data-kind]').forEach(b => b.onclick = async () => {
@@ -13367,7 +13367,7 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
 })();
 </script><style data-source="pon-grant.css">
 #adminSettings[data-limited] #adminSettingsActions > button:not(.pon-granted),#adminSettings[data-limited] #adminSettingsActions > p,#adminSettings[data-limited] .admin-session-row,#adminSettings[data-limited] #adminControls > .hint{display:none!important}
-#ponGrantButton{display:none}html.pon-has-grant:not(.pon-admin-session) #ponGrantButton{display:inline-flex}
+#ponGrantToPassword{display:none;margin-top:12px}#adminSettings[data-limited] #ponGrantToPassword{display:block}
 #ponGrantDialog .pg-list{display:grid;gap:6px;margin:10px 0}#ponGrantDialog .pg-row{display:flex;gap:10px;align-items:center;padding:6px 8px;border:1px solid var(--border,#ffffff22);border-radius:10px}
 #ponGrantDialog .pg-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}#ponGrantDialog textarea{width:100%;font-size:.85em}
 </style>
@@ -13398,8 +13398,6 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
     for (const f of FEATURES) root.classList.toggle('pon-grant-' + f.id, on.has(f.id));
     root.classList.toggle('pon-has-grant', on.size > 0);
     for (const f of FEATURES) if (f.button) document.getElementById(f.button)?.classList.toggle('pon-granted', on.has(f.id));
-    const btn = document.getElementById('ponGrantButton');
-    if (btn) { const hasButtons = FEATURES.some(f => f.button && on.has(f.id)); btn.style.display = hasButtons ? '' : 'none'; }
   }
   async function verify(token) {
     const [body, sig] = token.split('.');
@@ -13413,6 +13411,32 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
     if (g.e && g.e * 1000 < Date.now()) throw Error('expired');
     return g;
   }
+  async function pwHash(pw, salt) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
+    return b64u(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('pon-grant:' + salt), iterations: 150000 }, base, 256));
+  }
+  // リンクにパスワードが付いているときの入力画面
+  function askPassword(g) {
+    return new Promise(resolve => {
+      const d = document.createElement('dialog'); d.className = 'custom-dialog'; d.id = 'ponGrantPassword';
+      d.innerHTML = `<h2>パスワードを入力</h2><p class="hint">この機能別リンクにはパスワードが設定されています。リンクを発行した人から聞いたパスワードを入力してください。</p><form method="dialog"><input type="password" autocomplete="off" required style="width:100%;font-size:16px;padding:10px;margin:8px 0" aria-label="パスワード"><p class="hint" role="alert" data-err></p><div class="actions"><button type="button" data-cancel>やめる</button><button type="submit" class="primary">使えるようにする</button></div></form>`;
+      document.body.append(d);
+      const input = d.querySelector('input'), err = d.querySelector('[data-err]');
+      let tries = 0;
+      const done = ok => { d.close(); d.remove(); resolve(ok); };
+      d.querySelector('[data-cancel]').onclick = () => done(false);
+      d.addEventListener('cancel', e => { e.preventDefault(); done(false); });
+      d.querySelector('form').onsubmit = async e => {
+        e.preventDefault();
+        const h = await pwHash(input.value, g.i);
+        if (h === g.p) return done(true);
+        tries++; input.value = ''; input.focus();
+        err.textContent = tries >= 5 ? 'パスワードが違います。発行した人に確認してください。' : 'パスワードが違います。';
+        if (tries >= 8) done(false);
+      };
+      d.showModal(); input.focus();
+    });
+  }
   const say = t => { try { (typeof bgmSay === 'function' ? bgmSay : alert)(t); } catch {} };
   async function receive() {
     const m = location.hash.match(/^#pon-grant=([A-Za-z0-9_.-]+)$/);
@@ -13420,6 +13444,7 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
     history.replaceState(null, '', location.pathname + location.search);
     try {
       const g = await verify(m[1]);
+      if (g.p && !await askPassword(g)) { say('パスワードが確認できなかったため、機能は使えるようになっていません。リンクをもう一度開くと入力し直せます。'); return; }
       const list = load().filter(x => x.i !== g.i); list.push(g); save(list); apply();
       const names = g.f.map(id => FEATURES.find(f => f.id === id).label).join('・');
       say(`リンクで「${names}」が使えるようになりました${g.e ? `（${new Date(g.e * 1000).toLocaleDateString('ja-JP')}まで）` : ''}。ボタン類は上の「許可された機能」から開けます。`);
@@ -13427,18 +13452,24 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
       say(e.message === 'expired' ? 'この機能別リンクは有効期限が切れています。' : 'この機能別リンクは正しくありません。発行した人に確認してください。');
     }
   }
-  // ヘッダーに「許可された機能」ボタン
-  const headerBtn = document.createElement('button');
-  headerBtn.id = 'ponGrantButton'; headerBtn.type = 'button'; headerBtn.textContent = '許可された機能';
-  headerBtn.title = 'リンクで許可された管理者機能を開きます';
-  headerBtn.onclick = () => window.PonAdmin?.openLimited?.();
-  document.getElementById('adminButton')?.after(headerBtn);
+  // 「管理者モード」ボタン：リンクで許可された機能があれば、パスワードなしでその機能だけを開く
+  const hasButtonGrant = () => FEATURES.some(f => f.button && root.classList.contains('pon-grant-' + f.id));
+  document.getElementById('adminButton')?.addEventListener('click', e => {
+    if (root.classList.contains('pon-admin-session') || !hasButtonGrant()) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    window.PonAdmin?.openLimited?.();
+  }, true);
+  // 許可された機能の画面から、パスワードで管理者モードにも切り替えられる
+  const toPassword = document.createElement('button');
+  toPassword.type = 'button'; toPassword.id = 'ponGrantToPassword'; toPassword.textContent = 'パスワードで管理者モードにする';
+  toPassword.onclick = () => { const d = document.getElementById('adminSettings'); delete d.dataset.limited; document.getElementById('adminControls').hidden = true; document.getElementById('adminUnlock').hidden = false; document.getElementById('adminHeading').textContent = '管理者モード'; document.getElementById('adminPassword').focus(); };
+  document.getElementById('adminControls')?.append(toPassword);
   // ---- 発行（管理者のみ） ----
   const dialog = document.createElement('dialog');
   dialog.id = 'ponGrantDialog'; dialog.className = 'custom-dialog';
   dialog.innerHTML = `<h2>機能別リンクを発行</h2><p class="hint">チェックした機能だけを、リンクを開いた人がパスワードなしで使えるようになります。管理者パスワードや他の機能は渡りません。</p>
 <div class="pg-list">${FEATURES.map(f => `<label class="pg-row"><input type="checkbox" value="${f.id}"> ${f.label}</label>`).join('')}</div>
-<div class="pg-tools"><label>有効期限 <select data-exp><option value="1">1日</option><option value="7" selected>7日</option><option value="30">30日</option><option value="90">90日</option><option value="0">無期限</option></select></label><label>メモ <input data-memo type="text" maxlength="40" placeholder="誰に渡すか（任意）"></label></div>
+<div class="pg-tools"><label>有効期限 <select data-exp><option value="1">1日</option><option value="7" selected>7日</option><option value="30">30日</option><option value="90">90日</option><option value="0">無期限</option></select></label><label>メモ <input data-memo type="text" maxlength="40" placeholder="誰に渡すか（任意）"></label></div><div class="pg-tools"><label>このリンクのパスワード <input data-pw type="text" maxlength="64" autocomplete="off" placeholder="なしでもOK（4文字以上）"></label></div><p class="hint">パスワードを付けると、リンクを開いた人は最初にそのパスワードの入力が必要になります。リンクとパスワードは別々に伝えると安全です。</p>
 <div class="pg-tools" data-keyrow><span data-keystate></span><button type="button" data-loadkey>鍵ファイルを読み込む</button><input type="file" accept=".json,application/json" data-keyfile hidden></div>
 <textarea readonly rows="3" data-out hidden></textarea><p class="hint" role="status" aria-live="polite" data-note></p>
 <div class="actions"><button type="button" data-close>閉じる</button><button type="button" data-discord hidden>Discord用にコピー</button><button type="button" class="primary" data-issue>リンクを発行</button></div>`;
@@ -13469,7 +13500,10 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
     const jwk = signingKey(); if (!jwk) { note.textContent = '先に鍵ファイル（PON-link-key.json）を読み込んでください。'; return; }
     try {
       const days = Number($d('[data-exp]').value);
-      const payload = { f, e: days ? Math.floor(Date.now() / 1000) + days * 86400 : 0, n: $d('[data-memo]').value.trim().slice(0, 40), i: crypto.randomUUID().slice(0, 8) };
+      const pw = $d('[data-pw]').value;
+      if (pw && pw.length < 4) { note.textContent = 'パスワードは4文字以上にしてください（付けない場合は空欄）。'; return; }
+      const payload = { f, e: days ? Math.floor(Date.now() / 1000) + days * 86400 : 0, n: $d('[data-memo]').value.trim().slice(0, 40), i: crypto.randomUUID().replace(/-/g, '').slice(0, 12) };
+      if (pw) payload.p = await pwHash(pw, payload.i);
       const body = b64u(enc.encode(JSON.stringify(payload)));
       const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
       const sig = b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(body)));
@@ -13477,7 +13511,7 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
       const url = base + '#pon-grant=' + body + '.' + sig;
       last = url; $d('[data-out]').value = url; $d('[data-out]').hidden = false; $d('[data-discord]').hidden = false; $d('[data-out]').select();
       let copied = false; try { await navigator.clipboard.writeText(url); copied = true; } catch {}
-      note.textContent = `リンクを発行しました（${f.length}機能・${days ? days + '日間' : '無期限'}）${copied ? '。クリップボードにコピーしました' : ''}。リンクを知っている人なら誰でも使えるので、渡す相手に気をつけてください。`;
+      note.textContent = `リンクを発行しました（${f.length}機能・${days ? days + '日間' : '無期限'}${payload.p ? '・パスワードあり' : ''}）${copied ? '。クリップボードにコピーしました' : ''}。` + (payload.p ? 'リンクとパスワードの両方を知っている人だけが使えます。パスワードはリンクとは別に伝えてください。' : 'リンクを知っている人なら誰でも使えるので、渡す相手に気をつけてください。');
     } catch { note.textContent = 'リンクを発行できませんでした。'; }
   };
   $d('[data-discord]').onclick = async () => { if (!last) return; try { await navigator.clipboard.writeText(`[PON 機能別リンク](${last})`); $d('[data-note]').textContent = 'Discord用の名前付きリンクをコピーしました。'; } catch {} };
@@ -13485,12 +13519,55 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
     const actions = document.getElementById('adminSettingsActions');
     if (!actions || document.getElementById('ponGrantIssue')) return;
     const b = document.createElement('button'); b.type = 'button'; b.id = 'ponGrantIssue'; b.textContent = '機能別リンクを発行（パスワードなしで一部の機能を使えるリンク）';
-    b.onclick = () => { if (!root.classList.contains('pon-admin-session')) return; syncKey(); $d('[data-out]').hidden = true; $d('[data-discord]').hidden = true; $d('[data-note]').textContent = ''; dialog.showModal(); };
+    b.onclick = () => { if (!root.classList.contains('pon-admin-session')) return; syncKey(); $d('[data-pw]').value = ''; $d('[data-out]').hidden = true; $d('[data-discord]').hidden = true; $d('[data-note]').textContent = ''; dialog.showModal(); };
     actions.append(b);
   }
+  // パスワードで管理者モードになった端末では、リンクの許可は不要なので消す（管理者本人の端末に「許可された機能」が出ないように）
+  const clearIfAdmin = () => { if (root.classList.contains('pon-admin-session') && load().length) { save([]); apply(); } };
+  new MutationObserver(clearIfAdmin).observe(root, { attributes: true, attributeFilter: ['class'] });
   mountIssue(); setTimeout(() => { mountIssue(); apply(); }, 1500);
   apply();
   addEventListener('hashchange', receive); setTimeout(receive, 600);
   window.PonGrant = { list: load, clear: () => { save([]); apply(); } };
+})();
+</script><style data-source="pon-highlight.css">
+/* 移動用のつまみ（⠿）とメニューボタン（☰）を見やすく */
+.pad-dock-move>span[aria-hidden],.pad-playlist-move>span[aria-hidden]{display:inline-grid;place-items:center;min-width:1.7em;height:1.5em;margin-right:6px;padding:0 3px;border-radius:7px;font-size:1.25em;line-height:1;color:var(--accent,#ffd36b);background:color-mix(in srgb,var(--accent,#ffd36b) 22%,transparent);border:1px solid color-mix(in srgb,var(--accent,#ffd36b) 65%,transparent);box-shadow:0 0 10px color-mix(in srgb,var(--accent,#ffd36b) 45%,transparent);text-shadow:0 0 6px color-mix(in srgb,var(--accent,#ffd36b) 70%,transparent)}
+.pad-dock-move:hover>span[aria-hidden],.pad-playlist-move:hover>span[aria-hidden],.pad-dock-move:focus-visible>span[aria-hidden]{background:color-mix(in srgb,var(--accent,#ffd36b) 38%,transparent);box-shadow:0 0 16px color-mix(in srgb,var(--accent,#ffd36b) 70%,transparent)}
+.pad-dock-move,.pad-playlist-move{cursor:grab}.pad-dock-move:active,.pad-playlist-move:active{cursor:grabbing}
+#padDock .pad-dock-menu-button,#padPlaylist .pad-playlist-toggle,#padDockReveal{color:var(--accent,#ffd36b)!important;background:color-mix(in srgb,var(--accent,#ffd36b) 22%,var(--panel,#1b2530))!important;border:1.5px solid color-mix(in srgb,var(--accent,#ffd36b) 75%,transparent)!important;box-shadow:0 0 12px color-mix(in srgb,var(--accent,#ffd36b) 45%,transparent)!important;font-weight:700}
+#padDock .pad-dock-menu-button{font-size:18px}
+#padDock .pad-dock-menu-button:hover,#padPlaylist .pad-playlist-toggle:hover,#padDockReveal:hover,#padDock .pad-dock-menu-button[aria-expanded="true"],#padPlaylist .pad-playlist-toggle[aria-expanded="true"]{background:color-mix(in srgb,var(--accent,#ffd36b) 40%,var(--panel,#1b2530))!important;box-shadow:0 0 18px color-mix(in srgb,var(--accent,#ffd36b) 70%,transparent)!important}
+#padPlaylist .pad-playlist-toggle svg{stroke-width:2.6;filter:drop-shadow(0 0 3px color-mix(in srgb,var(--accent,#ffd36b) 80%,transparent))}
+</style>
+<script data-source="bgm-stop-fade.js">
+// 「■ すべて停止」をフェードアウトしてから止める（フェード中にもう一度押すとすぐ停止）
+(() => {
+  const FADE_MS = 1500;
+  let fading = null;
+  const players = () => (typeof bgmPatterns === 'undefined' ? [] : bgmPatterns.flatMap(p => { try { return (bgmRuntime(p).players || []).filter(x => x && typeof x.getVolume === 'function'); } catch { return []; } }));
+  const playing = x => { try { return x.getPlayerState?.() === 1; } catch { return false; } };
+  function finish() {
+    const f = fading; fading = null; if (!f) return;
+    clearInterval(f.timer);
+    try { stopBgm(); } catch {}
+    // 止めたあとに元の音量へ戻す（次に再生したとき小さくならないように）
+    setTimeout(() => f.list.forEach(({ p, v }) => { try { p.setVolume(v); } catch {} }), 120);
+    const b = document.getElementById('bgmStop'); if (b) b.textContent = '■ すべて停止';
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest?.('#bgmStop'); if (!b) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    if (fading) { finish(); return; }
+    const list = players().filter(playing).map(p => ({ p, v: Number(p.getVolume()) || 0 }));
+    if (!list.length) { try { stopBgm(); } catch {} return; }
+    const start = performance.now();
+    b.textContent = '■ フェードアウト中…（もう一度押すとすぐ停止）';
+    fading = { list, timer: setInterval(() => {
+      const k = Math.max(0, 1 - (performance.now() - start) / FADE_MS), g = k * k;
+      list.forEach(({ p, v }) => { try { p.setVolume(Math.round(v * g)); } catch {} });
+      if (k <= 0) finish();
+    }, 40) };
+  }, true);
 })();
 </script></body></html>
