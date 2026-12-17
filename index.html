@@ -11902,7 +11902,7 @@ function badge(v){
 }
 async function refresh(){
   try{
-    const v=await fetch(BOT+'/api/status',{cache:'no-store'}).then(r=>r.json());online=v.ready;badge(v);outputLevel(v);
+    const v=await fetch(BOT+'/api/status',{cache:'no-store',targetAddressSpace:'loopback'}).then(r=>{if(!r.ok)throw Error('HTTP '+r.status+(r.status===403?'（Botがこのサイトからの接続を拒否しています。最新のBotに更新してください）':''));return r.json()});online=v.ready;badge(v);outputLevel(v);
     $('discordDot').className='discord-dot '+(v.streaming?'live':v.connected?'on':'idle');
     $('discordState').textContent=v.muted?'Discord側でミュート中':v.streaming?(v.receiving?'送信中 → ':'音声データ待機中 → ')+v.channel:v.connected?'接続中：'+v.channel:'Bot起動中（'+v.bot+'）· 通話待機';
     $('discordPlayback').textContent=v.muted?'Bot出力：Discord側でミュート中':!v.connected?'Bot出力：通話未接続':!v.streaming?'Bot出力：再生停止中':v.playing===true?'Bot出力：再生中':v.playing===false?'Bot出力：音声の再生待機中':'Bot出力：再生状態は未対応（Botを再ダウンロードして更新してください）';
@@ -11910,7 +11910,7 @@ async function refresh(){
     if(!v.servers&&v.invite){$('discordMessage').innerHTML='';const a=document.createElement('a');a.href=v.invite;a.target='_blank';a.rel='noopener';a.textContent='Botをサーバーに招待する';$('discordMessage').append('Botがまだサーバーにいません。',a)}
     else if(v.error)say(v.error);
     else if(v.audioPipelineVersion!==2)say('音切れ改善版のBotを再ダウンロードし、起動中のBotを停止して更新してください。');
-  }catch{outputLevel(null);$('discordPlayback').textContent='Bot出力：接続を確認できません';online=false;badge(null);$('discordDot').className='discord-dot';$('discordState').textContent='Botが起動していません';initializeSetup(true);if(!stream)say('PCで起動ファイルをダブルクリックしてBotを起動してください。')}
+  }catch(error){outputLevel(null);$('discordPlayback').textContent='Bot出力：接続を確認できません';online=false;badge(null);$('discordDot').className='discord-dot';$('discordState').textContent='Botに接続できません';initializeSetup(true);if(!stream)say('Botに接続できません。Botが起動しているのに直らない場合は、アドレス欄左のアイコン →「サイトの設定」で「ローカル ネットワーク アクセス」（または「このデバイス上のアプリ」）を「許可」にして再読み込みしてください。［詳細：'+(error?.message||error)+'］')}
   $('discordStart').disabled=!online||!!stream;
 }
 function stop(message){
