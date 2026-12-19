@@ -1,5 +1,45 @@
 <!doctype html>
-<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 17:22:02 / 元: https://sroku4310-alt.github.io --><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="pon-song-search-core.js">
+<html lang="ja"><!-- PON オフライン版 / 書き出し: 2026/12/1 17:22:02 / 元: https://sroku4310-alt.github.io --><!-- PON オフライン版 / 書き出し: 2026/12/1 10:16:08 / 元: https://live-pon-am.netlify.app --><head><script data-source="pon-settings-share.js">
+// UIカラー・ショートカット・背景エフェクトなどの設定を、パターン共有と同じ共有リンクで渡す
+window.PonSettingsShare = (() => {
+  const kinds = {};
+  const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  function dialog(html) {
+    const d = document.createElement('dialog'); d.className = 'custom-dialog pon-settings-share'; d.innerHTML = html; document.body.append(d);
+    d.addEventListener('close', () => d.remove()); d.showModal(); return d;
+  }
+  return {
+    register(kind, label, get, apply) { kinds[kind] = { label, get, apply }; },
+    async share(kind) {
+      const k = kinds[kind]; if (!k) return;
+      const d = dialog(`<h2>${esc(k.label)}を共有</h2><p class="hint" data-note>共有リンクを作成中…</p><textarea readonly rows="3" hidden style="width:100%;font-size:.85em"></textarea><div class="actions"><button type="button" data-close>閉じる</button><button type="button" data-discord hidden>Discord用にコピー（名前付きリンク）</button><button type="button" class="primary" data-copy hidden>リンクをコピー</button></div>`);
+      const note = d.querySelector('[data-note]'), out = d.querySelector('textarea');
+      d.querySelector('[data-close]').onclick = () => d.close();
+      try {
+        if (!window.PonShareLink) throw Error('共有の準備ができていません。少し待ってからもう一度押してください。');
+        const { url, short } = await window.PonShareLink.create({ k: 'settings', kind, label: k.label, d: k.get() }, { name: k.label, label: `PONの${k.label}` });
+        out.value = url; out.hidden = false; out.select();
+        let copied = false; try { await navigator.clipboard.writeText(url); copied = true; } catch {}
+        note.textContent = `${k.label}の${short ? '短い' : ''}共有リンクを発行しました${copied ? '（クリップボードにコピーしました）' : ''}。Discordに貼ると、開いた人のPONに読み込めます。`;
+        const discord = `[PON ${k.label}](${url})`;
+        const c = d.querySelector('[data-copy]'), dc = d.querySelector('[data-discord]'); c.hidden = dc.hidden = false;
+        c.onclick = async () => { try { await navigator.clipboard.writeText(url); note.textContent = 'リンクをコピーしました。'; } catch { out.select(); } };
+        dc.onclick = async () => { try { await navigator.clipboard.writeText(discord); note.textContent = 'Discord用の名前付きリンクをコピーしました。'; } catch { out.value = discord; out.select(); } };
+      } catch (e) { note.textContent = '共有リンクを発行できませんでした：' + (e?.message || e); }
+    },
+    receive(payload) {
+      const k = kinds[payload?.kind];
+      if (!k) { alert('このPONでは読み込めない共有リンクです。'); return; }
+      const d = dialog(`<h2>共有された${esc(k.label)}</h2><p>共有リンクの「${esc(k.label)}」をこのPONに読み込みますか？ 今の${esc(k.label)}は上書きされます。</p><p class="hint" data-note></p><div class="actions"><button type="button" data-close>やめる</button><button type="button" class="primary" data-apply>読み込む</button></div>`);
+      d.querySelector('[data-close]').onclick = () => d.close();
+      d.querySelector('[data-apply]').onclick = async () => {
+        try { await k.apply(payload.d); d.close(); try { typeof say === 'function' && say(`共有された${k.label}を読み込みました。`); } catch {} }
+        catch (e) { d.querySelector('[data-note]').textContent = '読み込めません：' + (e?.message || e); }
+      };
+    }
+  };
+})();
+</script><script data-source="pon-song-search-core.js">
 // 曲検索（パターン内の動画名）とお気に入り（★）の共通部分。お気に入りは動画IDでこの端末に保存。
 window.PonSongSearch = (() => {
   const KEY = 'pon-favorites', subs = new Set();
@@ -5383,8 +5423,8 @@ function applyShortcutFilter(){
  if($('shortcutSearchCount'))$('shortcutSearchCount').textContent=visible+'件の操作';
 }
 function downloadJson(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)}
-function addSettingsFileActions(dialog,beforeId,prefix,exportLabel,importLabel,onExport,onImport){const row=document.createElement('div');row.className='settings-file-actions';row.innerHTML='<button type="button" data-file-export></button><button type="button" data-file-import></button><input type="file" accept=".json,application/json" hidden><span role="status" aria-live="polite"></span>';row.querySelector('[data-file-export]').textContent=exportLabel;row.querySelector('[data-file-import]').textContent=importLabel;const input=row.querySelector('input'),status=row.querySelector('[role=status]');row.querySelector('[data-file-export]').onclick=()=>{onExport();status.textContent=prefix+'を書き出しました'};row.querySelector('[data-file-import]').onclick=()=>input.click();input.onchange=async()=>{const file=input.files?.[0];input.value='';if(!file)return;try{await onImport(JSON.parse(await file.text()));status.textContent=prefix+'を読み込みました'}catch(error){status.textContent='読み込めません：'+error.message}};$(beforeId).before(row)}
-function setupCustomization(){document.querySelector('.header-buttons').insertAdjacentHTML('afterbegin','<button id="shortcutButton">⌨ ショートカットキー設定</button><button id="colorButton">◫ UIカラー</button>');document.body.insertAdjacentHTML('beforeend','<dialog id="shortcutDialog" class="custom-dialog"><h2>ショートカットキー設定</h2><div id="shortcutGrid" class="shortcut-grid"></div><label class="shortcut-field" style="margin-top:16px!important"><span>ドラッグ並べ替えの修飾キー</span><select id="moveModifier"><option value="ctrl">Ctrl＋クリック</option><option value="alt">Alt＋クリック</option><option value="shift">Shift＋クリック</option><option value="meta">Command＋クリック</option></select></label><p id="shortcutError" class="shortcut-error" role="alert"></p><div class="actions"><button id="shortcutReset">標準に戻す</button><button id="shortcutClose">キャンセル</button><button id="shortcutSave" class="primary">適用</button></div></dialog><dialog id="colorDialog" class="custom-dialog"><h2>UIカラー</h2><div class="color-preview"></div><div id="colorGrid" class="color-grid"></div><div class="actions"><button id="colorReset">標準に戻す</button><button id="colorClose">キャンセル</button><button id="colorSave" class="primary">保存</button></div></dialog>');$('shortcutButton').onclick=()=>{renderShortcutFields();$('moveModifier').value=moveModifier;$('shortcutDialog').showModal()};$('shortcutClose').onclick=()=>$('shortcutDialog').close();$('shortcutReset').onclick=()=>{renderShortcutFields(true);$('moveModifier').value=defaultMoveModifier;$('shortcutError').textContent=''};$('shortcutSave').onclick=()=>{const entries=[...document.querySelectorAll('#shortcutGrid input')].map(input=>[input.dataset.action,input.dataset.value||'']),used=new Map(),duplicate=entries.find(([,key])=>key&&(used.has(key)||!used.set(key,true)));if(duplicate){$('shortcutError').textContent='同じショートカットを複数の操作には割り当てられません。';return}shortcuts=Object.fromEntries(entries);window.PonShortcutTools?.syncKeys();moveModifier=$('moveModifier').value;$('shortcutDialog').close();render();updateMoveShortcutHelp();persist();say('ショートカットキー設定を変更しました。')};let colorBefore=null;$('colorDialog').setAttribute('aria-label','UIカラー');$('colorDialog').addEventListener('close',()=>{if(colorBefore){theme=colorBefore;colorBefore=null;applyTheme()}});$('colorButton').onclick=()=>{colorBefore={...theme};renderColorFields();$('colorDialog').showModal()};$('colorClose').onclick=()=>$('colorDialog').close();$('colorReset').onclick=()=>{theme=defaultTheme();applyTheme();renderColorFields()};$('colorSave').onclick=async()=>{colorBefore=null;$('colorDialog').close();const saved=await persist();say(saved?(projectDir?.readOnly?'UIカラーを適用しました。「設定を保存」でダウンロードしてください。':'UIカラーを保存しました。'):'UIカラーを適用しました。保存にはPONフォルダを選択してください。')};addSettingsFileActions($('shortcutDialog'),'shortcutGrid','ショートカット設定','設定を書き出す','設定を読み込む',()=>downloadJson('PON-project-shortcuts.json',shortcutSettingsSnapshot()),async data=>{if(!validShortcutSettings(data))throw Error('ショートカット設定ファイルではありません');shortcuts={...data.shortcuts};moveModifier=data.moveModifier;renderShortcutFields();$('moveModifier').value=moveModifier;render();updateMoveShortcutHelp();await persist()});addSettingsFileActions($('colorDialog'),'colorGrid','UIカラー設定','カラーを書き出す','カラーを読み込む',()=>downloadJson('PON-project-ui-colors.json',uiColorsSnapshot()),async data=>{if(!validUiColors(data))throw Error('UIカラー設定ファイルではありません');theme={...data.theme};colorBefore={...theme};applyTheme();renderColorFields();await persist()})}
+function addSettingsFileActions(dialog,beforeId,prefix,exportLabel,importLabel,onExport,onImport,shareKind,getData){const row=document.createElement('div');row.className='settings-file-actions';row.innerHTML='<button type="button" data-file-export></button><button type="button" data-file-import></button><button type="button" data-file-share hidden>共有リンクを発行（Discord用）</button><input type="file" accept=".json,application/json" hidden><span role="status" aria-live="polite"></span>';if(shareKind&&getData&&window.PonSettingsShare){window.PonSettingsShare.register(shareKind,prefix,getData,onImport);const sb=row.querySelector('[data-file-share]');sb.hidden=false;sb.onclick=()=>window.PonSettingsShare.share(shareKind)}row.querySelector('[data-file-export]').textContent=exportLabel;row.querySelector('[data-file-import]').textContent=importLabel;const input=row.querySelector('input'),status=row.querySelector('[role=status]');row.querySelector('[data-file-export]').onclick=()=>{onExport();status.textContent=prefix+'を書き出しました'};row.querySelector('[data-file-import]').onclick=()=>input.click();input.onchange=async()=>{const file=input.files?.[0];input.value='';if(!file)return;try{await onImport(JSON.parse(await file.text()));status.textContent=prefix+'を読み込みました'}catch(error){status.textContent='読み込めません：'+error.message}};$(beforeId).before(row)}
+function setupCustomization(){document.querySelector('.header-buttons').insertAdjacentHTML('afterbegin','<button id="shortcutButton">⌨ ショートカットキー設定</button><button id="colorButton">◫ UIカラー</button>');document.body.insertAdjacentHTML('beforeend','<dialog id="shortcutDialog" class="custom-dialog"><h2>ショートカットキー設定</h2><div id="shortcutGrid" class="shortcut-grid"></div><label class="shortcut-field" style="margin-top:16px!important"><span>ドラッグ並べ替えの修飾キー</span><select id="moveModifier"><option value="ctrl">Ctrl＋クリック</option><option value="alt">Alt＋クリック</option><option value="shift">Shift＋クリック</option><option value="meta">Command＋クリック</option></select></label><p id="shortcutError" class="shortcut-error" role="alert"></p><div class="actions"><button id="shortcutReset">標準に戻す</button><button id="shortcutClose">キャンセル</button><button id="shortcutSave" class="primary">適用</button></div></dialog><dialog id="colorDialog" class="custom-dialog"><h2>UIカラー</h2><div class="color-preview"></div><div id="colorGrid" class="color-grid"></div><div class="actions"><button id="colorReset">標準に戻す</button><button id="colorClose">キャンセル</button><button id="colorSave" class="primary">保存</button></div></dialog>');$('shortcutButton').onclick=()=>{renderShortcutFields();$('moveModifier').value=moveModifier;$('shortcutDialog').showModal()};$('shortcutClose').onclick=()=>$('shortcutDialog').close();$('shortcutReset').onclick=()=>{renderShortcutFields(true);$('moveModifier').value=defaultMoveModifier;$('shortcutError').textContent=''};$('shortcutSave').onclick=()=>{const entries=[...document.querySelectorAll('#shortcutGrid input')].map(input=>[input.dataset.action,input.dataset.value||'']),used=new Map(),duplicate=entries.find(([,key])=>key&&(used.has(key)||!used.set(key,true)));if(duplicate){$('shortcutError').textContent='同じショートカットを複数の操作には割り当てられません。';return}shortcuts=Object.fromEntries(entries);window.PonShortcutTools?.syncKeys();moveModifier=$('moveModifier').value;$('shortcutDialog').close();render();updateMoveShortcutHelp();persist();say('ショートカットキー設定を変更しました。')};let colorBefore=null;$('colorDialog').setAttribute('aria-label','UIカラー');$('colorDialog').addEventListener('close',()=>{if(colorBefore){theme=colorBefore;colorBefore=null;applyTheme()}});$('colorButton').onclick=()=>{colorBefore={...theme};renderColorFields();$('colorDialog').showModal()};$('colorClose').onclick=()=>$('colorDialog').close();$('colorReset').onclick=()=>{theme=defaultTheme();applyTheme();renderColorFields()};$('colorSave').onclick=async()=>{colorBefore=null;$('colorDialog').close();const saved=await persist();say(saved?(projectDir?.readOnly?'UIカラーを適用しました。「設定を保存」でダウンロードしてください。':'UIカラーを保存しました。'):'UIカラーを適用しました。保存にはPONフォルダを選択してください。')};addSettingsFileActions($('shortcutDialog'),'shortcutGrid','ショートカット設定','設定を書き出す','設定を読み込む',()=>downloadJson('PON-project-shortcuts.json',shortcutSettingsSnapshot()),async data=>{if(!validShortcutSettings(data))throw Error('ショートカット設定ファイルではありません');shortcuts={...data.shortcuts};moveModifier=data.moveModifier;renderShortcutFields();$('moveModifier').value=moveModifier;render();updateMoveShortcutHelp();await persist()},'shortcuts',()=>shortcutSettingsSnapshot());addSettingsFileActions($('colorDialog'),'colorGrid','UIカラー設定','カラーを書き出す','カラーを読み込む',()=>downloadJson('PON-project-ui-colors.json',uiColorsSnapshot()),async data=>{if(!validUiColors(data))throw Error('UIカラー設定ファイルではありません');theme={...data.theme};colorBefore={...theme};applyTheme();renderColorFields();await persist()},'ui-colors',()=>uiColorsSnapshot())}
 function renderShortcutFields(useDefaults=false){const root=$('shortcutGrid');root.replaceChildren();for(const action of collectShortcutActions()){const label=document.createElement('label');label.className='shortcut-field';label.dataset.category=action.category;const title=document.createElement('span'),input=document.createElement('input'),clear=document.createElement('button');title.textContent=action.label;input.readOnly=true;input.dataset.action=action.id;input.dataset.value=useDefaults?(action.id.startsWith('pattern-pad:')?(action.id.startsWith('pattern-pad:'+banks[0].id+':')?defaultKeys[Number(action.id.split(':').at(-1))]||'':''):action.id.startsWith('pad:')?defaultKeys[Number(action.id.slice(4))]||'':action.id==='button:stop'?'escape':action.id==='button:toggleMixerSmart'?'alt+meta+m':''):effectiveShortcut(action.id);input.value=shortcutDisplay(input.dataset.value);input.setAttribute('aria-label',action.label+' のショートカット');input.onfocus=()=>input.classList.add('recording');input.onblur=()=>input.classList.remove('recording');input.onkeydown=event=>{event.preventDefault();event.stopPropagation();input.dataset.value=['Backspace','Delete'].includes(event.key)?'':shortcutFromEvent(event);input.value=shortcutDisplay(input.dataset.value);$('shortcutError').textContent=''};clear.type='button';clear.textContent='解除';clear.onclick=()=>{input.dataset.value='';input.value=shortcutDisplay('')};label.append(title,input,clear);root.append(label)}applyShortcutFilter()}
 function setupShortcutFilter(){
  const filter=document.createElement('div');
@@ -7741,7 +7781,10 @@ async function receiveShare() {
   const m = location.hash.match(/^#pon-share=([A-Za-z0-9_-]+)$/);
   if (!m) return;
   let list;
-  try { list = entriesFromPayload(await unpack(m[1])); }
+  let payload;
+  try { payload = await unpack(m[1]); } catch { bgmSay('共有リンクを読み込めませんでした。リンクが途中で切れていないか確認してください。'); return; }
+  if (payload?.k === 'settings') { history.replaceState(null, '', location.pathname + location.search); window.PonSettingsShare?.receive(payload); return; }
+  try { list = entriesFromPayload(payload); }
   catch { bgmSay('共有リンクを読み込めませんでした。リンクが途中で切れていないか確認してください。'); return; }
   history.replaceState(null, '', location.pathname + location.search);
   const start = Date.now(); let said = false;
@@ -7751,6 +7794,18 @@ async function receiveShare() {
   };
   wait();
 }
+window.PonShareLink = {
+  async create(payload, meta = {}) {
+    const data = await pack(payload);
+    let url = shareBase() + '#pon-share=' + data, short = false;
+    try {
+      const r = await fetch(SHORT_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data, name: meta.name || '', label: meta.label || '', patterns: meta.patterns || 0, videos: meta.videos || 0 }), signal: AbortSignal.timeout(8000) });
+      const j = r.ok ? await r.json() : null;
+      if (j?.url && /^https:\/\//.test(j.url)) { url = j.url; short = true; }
+    } catch {}
+    return { url, short };
+  }
+};
 addEventListener('hashchange', receiveShare);
 setTimeout(receiveShare, 800);
 </script><script data-source="pad-dock.js">// Project-backed display controls. Playback remains owned by the soundboard.
@@ -11837,7 +11892,15 @@ function mergeEnvironment(data, current, amountLimits) {
         fileFeedback.textContent = `読み込めません：${error.message}`;
       }
     });
-    files.append(exportEnvironment, importEnvironment, environmentInput, fileFeedback);
+    const shareEnvironment = document.createElement('button');
+    shareEnvironment.type = 'button';
+    shareEnvironment.textContent = '共有リンクを発行（Discord用）';
+    window.PonSettingsShare?.register('env', '背景エフェクト設定', () => captureEnvironment(), data => {
+      if (data?.format !== 'PON-project-env' || data.version !== 1 || !data.effects || typeof data.effects !== 'object' || Array.isArray(data.effects)) throw new Error('背景エフェクトの設定ではありません');
+      restoreEffects(data); requestProjectSave();
+    });
+    shareEnvironment.addEventListener('click', () => window.PonSettingsShare?.share('env'));
+    files.append(exportEnvironment, importEnvironment, shareEnvironment, environmentInput, fileFeedback);
     const actions = document.createElement('div');
     actions.className = 'site-effects-actions';
     const close = document.createElement('button');
