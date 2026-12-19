@@ -4453,6 +4453,26 @@ window.PonProjectFiles = { getDirectory: () => projectDir, save: () => persist()
 const say=t=>$('status').textContent=t;
 const isIOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const isBrave=!!(navigator.brave&&navigator.brave.isBrave);
+// フォルダを直接開けないブラウザ（Brave初期設定・Firefoxなど）用：読み込んだPONフォルダと、その後の変更をこのブラウザに保存し、次回は自動で開く
+const PonFolderCache={
+ db(){return new Promise((res,rej)=>{const r=indexedDB.open('pon-folder-cache',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
+ async put(k,v){const d=await this.db();try{await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=res;t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||Error('保存できませんでした'))})}finally{d.close()}},
+ async get(k){const d=await this.db();try{return await new Promise((res,rej)=>{const q=d.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}finally{d.close()}},
+ async saveFiles(files){try{await this.put('files',{savedAt:Date.now(),items:files.map(f=>({path:f.webkitRelativePath,file:f}))});await this.put('overrides',{})}catch(e){say('このブラウザに保存できる容量を超えたため、次回の自動読み込みはできません（'+(e?.message||e)+'）')}},
+ async saveOverrides(list){try{const o=(await this.get('overrides'))||{};list.forEach(([n,d])=>o[n]=JSON.stringify(d,null,2));await this.put('overrides',o);return true}catch{return false}},
+ async restore(){
+  if(document.readyState==='loading')await new Promise(r=>document.addEventListener('DOMContentLoaded',r,{once:true}));
+  let snap;try{snap=await this.get('files')}catch{return}
+  if(!snap?.items?.length)return;
+  const o=(await this.get('overrides').catch(()=>null))||{},root=snap.items[0].path.split('/')[0];
+  const tag=(f,path)=>{try{Object.defineProperty(f,'webkitRelativePath',{value:path})}catch{}return f};
+  const files=snap.items.map(({path,file})=>{const parts=path.split('/'),rel=parts.slice(1).join('/');return parts.length===2&&o[rel]!==undefined?tag(new File([o[rel]],parts[1],{type:'application/json'}),path):tag(file,path)});
+  for(const n of Object.keys(o))if(!snap.items.some(i=>i.path===root+'/'+n))files.push(tag(new File([o[n]],n,{type:'application/json'}),root+'/'+n));
+  busy=true;say('前回のPONフォルダを開いています…');
+  try{await openDirectory(selectedDirectory(files),{remember:false});say('前回のPONフォルダ（'+new Date(snap.savedAt).toLocaleDateString('ja-JP')+'に読み込んだ内容と、その後の変更）を自動で開きました。フォルダの中身を入れ替えたときは「PONフォルダを選択」で選び直してください。')}
+  catch(e){say('前回のPONフォルダを開けません：'+e.message+' 「PONフォルダを選択」で選び直してください。')}finally{busy=false}
+ }
+};
 function noPickerHelp(){return isBrave?'Braveでは「PONフォルダを選択」から読み込み専用で開きます（変更は「設定を保存」でダウンロード）。フォルダに直接保存したい場合は、アドレス欄に brave://flags/#file-system-access-api を入力して「Enabled」にし、Braveを再起動してください。':'このブラウザでは「PONフォルダを選択」から読み込み専用で開きます（変更は「設定を保存」でダウンロード）。フォルダに直接保存するにはPCのChrome・Edge・Braveを使ってください。'}
 // The Files picker supplies read-only File objects, not writable directory handles.
 function selectedDirectory(files){
@@ -5080,7 +5100,7 @@ function setupDawRouting(){
 
 function ready(){if(!audioDir){say('最初に「PONフォルダを選択」を押し、解凍したPONフォルダを選んでください。');return false}return !busy}
 function stop(i){const p=players[i];if(p){if(window.PonPadFade){window.PonPadFade.stop(p,()=>paint(i));return}p.pause();p.currentTime=0}paint(i)}
-function stopPads(){epoch++;players.forEach((_,i)=>stop(i))}
+function stopPads(){epoch++;players.forEach((_,i)=>stop(i));if(typeof carriedPads!=='undefined')stopCarriedPads()}
 document.addEventListener('pon-pad-held-change',()=>players.forEach((_,i)=>paint(i)));
 function stopAll(){stopPads();stopBgm();if(bgmSendWindow&&!bgmSendWindow.closed)bgmSendWindow.postMessage({type:'pon-bgm-stop'},location.origin)}
 function release(i){tokens[i]++;if(players[i]){window.PonPadFade?.cancel(players[i]);detachPadAudio(players[i]);players[i].pause();players[i].removeAttribute('src');players[i].load()}players[i]=null;loads[i]=null;if(urls[i])URL.revokeObjectURL(urls[i]);urls[i]=null;errors[i]=''}
@@ -5152,7 +5172,7 @@ async function autoSave(){
  if(!projectDir||projectDir.readOnly||!audioDir||busy||pendingSaves)return;
  await persist();
 }
-async function persist({localOnly=false}={}){if(projectDir?.readOnly){dirty=true;$('saveState').textContent='変更は「設定を保存」でダウンロードしてください';return true}if(!projectDir){dirty=true;$('saveState').textContent='保存にはPONフォルダを選択してください';return false}const saveDir=projectDir;$('saveState').textContent='設定を保存中…';try{await window.PonPlaylists?.ready}catch{dirty=true;$('saveState').textContent='保存済みの組み合わせを読み込めないため、保存を中止しました';return false}const cloudSaved=localOnly?undefined:await window.PonWorkspace?.saveCloud();if(projectDir!==saveDir)return false;const files=[['PON-project.json',snapshot()],['PON-project-env.json',environmentSnapshot()],['PON-project-shortcuts.json',shortcutSettingsSnapshot()],['PON-project-ui-colors.json',uiColorsSnapshot()],['PON-project-window.json',windowSettingsSnapshot()]],dir=projectDir;dirty=true;pendingSaves++;$('saveState').textContent='設定を保存中…';const job=saveChain.catch(()=>{}).then(()=>Promise.all(files.map(([name,data])=>writeFile(dir,name,JSON.stringify(data,null,2)))));saveChain=job;try{await job;pendingSaves--;if(!pendingSaves){dirty=false;$('saveState').textContent='保存済み '+new Date().toLocaleTimeString('ja-JP')+' ／ 自動保存：1分ごと'+(cloudSaved===false?' ／ クラウド未保存（再試行可）':'')}return true}catch(e){pendingSaves--;dirty=true;$('saveState').textContent='設定の保存に失敗 — 再保存してください';say('設定を保存できません：'+e.message);return false}}
+async function persist({localOnly=false}={}){if(projectDir?.readOnly){dirty=true;$('saveState').textContent='変更は「設定を保存」でダウンロードしてください';if(!window.showDirectoryPicker){let ok=false;try{ok=await PonFolderCache.saveOverrides([['PON-project.json',snapshot()],['PON-project-env.json',environmentSnapshot()],['PON-project-shortcuts.json',shortcutSettingsSnapshot()],['PON-project-ui-colors.json',uiColorsSnapshot()],['PON-project-window.json',windowSettingsSnapshot()]])}catch{}if(ok)$('saveState').textContent='変更はこのブラウザに保存しました '+new Date().toLocaleTimeString('ja-JP')+'（PONフォルダにも残すには「設定を保存」でダウンロード）'}return true}if(!projectDir){dirty=true;$('saveState').textContent='保存にはPONフォルダを選択してください';return false}const saveDir=projectDir;$('saveState').textContent='設定を保存中…';try{await window.PonPlaylists?.ready}catch{dirty=true;$('saveState').textContent='保存済みの組み合わせを読み込めないため、保存を中止しました';return false}const cloudSaved=localOnly?undefined:await window.PonWorkspace?.saveCloud();if(projectDir!==saveDir)return false;const files=[['PON-project.json',snapshot()],['PON-project-env.json',environmentSnapshot()],['PON-project-shortcuts.json',shortcutSettingsSnapshot()],['PON-project-ui-colors.json',uiColorsSnapshot()],['PON-project-window.json',windowSettingsSnapshot()]],dir=projectDir;dirty=true;pendingSaves++;$('saveState').textContent='設定を保存中…';const job=saveChain.catch(()=>{}).then(()=>Promise.all(files.map(([name,data])=>writeFile(dir,name,JSON.stringify(data,null,2)))));saveChain=job;try{await job;pendingSaves--;if(!pendingSaves){dirty=false;$('saveState').textContent='保存済み '+new Date().toLocaleTimeString('ja-JP')+' ／ 自動保存：1分ごと'+(cloudSaved===false?' ／ クラウド未保存（再試行可）':'')}return true}catch(e){pendingSaves--;dirty=true;$('saveState').textContent='設定の保存に失敗 — 再保存してください';say('設定を保存できません：'+e.message);return false}}
 function validSlot(s,legacy=false){return s===null||!!(s&&typeof s.name==='string'&&s.name.length<=80&&typeof s.loop==='boolean'&&(s.audioEditId===undefined||(typeof s.audioEditId==='string'&&/^[0-9a-f-]{36}$/i.test(s.audioEditId)))&&Number.isFinite(s.volume)&&s.volume>=0&&s.volume<=1&&(legacy?typeof s.data==='string'&&/^data:(audio\/[\w.+-]+|application\/octet-stream)?;base64,[A-Za-z0-9+/=]+$/.test(s.data):typeof s.file==='string'&&s.file.length>0&&s.file.length<256&&!/[\\/\u0000]/.test(s.file)&&s.file!=='.'&&s.file!=='..'&&s.file!=='PON-project.json'))}
 function validTheme(t){return !!(t&&(t.alpha===undefined||(Number.isFinite(t.alpha)&&t.alpha>=0&&t.alpha<=1))&&['bg','panel','accent','text'].every(k=>typeof t[k]==='string'&&/^#[0-9a-f]{6}$/i.test(t[k])))}
 function validKeys(k){return Array.isArray(k)&&k.length===9&&new Set(k).size===9&&k.every(v=>typeof v==='string'&&v.length===1&&!/\s/.test(v))}
@@ -5234,10 +5254,17 @@ $('folder').onclick=connect;
 $('folderFiles').onchange=async e=>{
  const files=[...e.target.files];e.target.value='';if(!files.length||busy)return;
  busy=true;say('「ファイル」からPONフォルダを読み込んでいます…');
- try{await openDirectory(selectedDirectory(files),{remember:false})}
+ try{await openDirectory(selectedDirectory(files),{remember:false});if(!window.showDirectoryPicker)PonFolderCache.saveFiles(files)}
  catch(error){say('フォルダを開けません：'+error.message)}finally{busy=false}
 };
-function switchTab(i){if(!ready()||i===active)return;syncBank();stopPads();active=i;slots=banks[i].slots;$('mode').value=banks[i].mode;slots.forEach((_,j)=>setup(j));render();persist()}
+// パターンを切り替えても、再生中のPADは止めずに最後まで鳴らす（「PAD全停止」「すべて停止」では止まる）
+const carriedPads=[];
+function cleanupCarried(e){try{detachPadAudio(e.a)}catch{}try{e.a.pause();e.a.removeAttribute('src');e.a.load()}catch{}if(e.url)URL.revokeObjectURL(e.url)}
+function carryPads(bank){players.forEach((a,j)=>{if(!a||a.paused||a.ended)return;const e={bank,slot:j,a,url:urls[j],file:slots[j]?.file,vol:slots[j]?.volume??1};carriedPads.push(e);players[j]=null;urls[j]=null;tokens[j]++;a.addEventListener('ended',()=>{const k=carriedPads.indexOf(e);if(k>=0){carriedPads.splice(k,1);cleanupCarried(e)}},{once:true})})}
+function adoptCarried(bank,j){const k=carriedPads.findIndex(e=>e.bank===bank&&e.slot===j&&slots[j]&&e.file===slots[j].file&&!e.a.ended);if(k<0)return false;const e=carriedPads.splice(k,1)[0];release(j);players[j]=e.a;urls[j]=e.url;e.a.loop=slots[j].loop;volume(j);paint(j);return true}
+function stopCarriedPads(){carriedPads.splice(0).forEach(e=>{if(window.PonPadFade)window.PonPadFade.stop(e.a,()=>cleanupCarried(e));else cleanupCarried(e)})}
+document.addEventListener('input',ev=>{if(ev.target?.id!=='master')return;carriedPads.forEach(e=>{const v=e.vol*Number($('master').value)/100;if(window.PonPadFade)window.PonPadFade.volume(e.a,v);else e.a.volume=v})});
+function switchTab(i){if(!ready()||i===active)return;syncBank();epoch++;carryPads(active);active=i;slots=banks[i].slots;$('mode').value=banks[i].mode;slots.forEach((_,j)=>{if(!adoptCarried(i,j))setup(j)});render();persist()}
 function addTab(copy=false){if(!ready())return;syncBank();const suggested=copy?banks[active].name+' コピー':'パターン '+(banks.length+1);requestPatternName(suggested,name=>{banks.push({name:name||'パターン '+(banks.length+1),mode:copy?banks[active].mode:'mix',slots:copy?slots.map(s=>s?{...s}:null):keys.map(()=>null)});switchTab(banks.length-1)})}
 $('newTab').onclick=()=>addTab();$('duplicateTab').onclick=()=>addTab(true);
 $('renameTab').onclick=()=>{if(!ready())return;requestPatternName(banks[active].name,name=>{if(!name)return;banks[active].name=name;render();persist()})};
@@ -5434,7 +5461,7 @@ function setupPanelVisibility(){
     };
   }
 }
-setupPanelVisibility();setupDawRouting();setupCustomization();setupPersonalization();setupShortcutFilter();applyTheme();refreshBgm();setupBgmPatternUi();setupBgmCrossfadeUi();updateMoveShortcutHelp();render();tick();setInterval(autoSave,60_000);if(isIOS)say('「PONフォルダを選択」で「ファイル」を開き、解凍したPONフォルダを選択してください。この端末では読み込み専用です。');else if(!window.showDirectoryPicker)say(noPickerHelp());else restoreRememberedDirectory();
+setupPanelVisibility();setupDawRouting();setupCustomization();setupPersonalization();setupShortcutFilter();applyTheme();refreshBgm();setupBgmPatternUi();setupBgmCrossfadeUi();updateMoveShortcutHelp();render();tick();setInterval(autoSave,60_000);if(isIOS)say('「PONフォルダを選択」で「ファイル」を開き、解凍したPONフォルダを選択してください。この端末では読み込み専用です。');else if(!window.showDirectoryPicker){say(noPickerHelp());PonFolderCache.restore()}else restoreRememberedDirectory();
 </script><style data-source="pad-audio-editor.css">#settings{width:min(920px,calc(100vw - 24px));max-height:94dvh;overflow:auto;padding:22px}.audio-editor{margin:12px 0 14px}.audio-editor-heading{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.audio-editor output{font:12px ui-monospace,monospace;color:#80d6c4}.audio-editor fieldset{border:0;padding:0;margin:0;min-width:0}.audio-editor canvas{display:block;width:100%;background:#17212b;border:1px solid #40505c;border-radius:8px}.audio-wave-wrap{margin:8px 0}.audio-wave-wrap canvas{height:130px;touch-action:none;cursor:ew-resize}.audio-times,.audio-fades{display:grid;grid-template-columns:1fr 1fr;gap:12px}.audio-editor label{margin:0}.audio-editor input[type=number],.audio-editor select{display:block;width:100%;box-sizing:border-box;margin-top:4px}.audio-fades{margin-top:10px}.audio-fades section{padding:10px;border:1px solid #40505c;border-radius:10px;background:#10182766}.audio-fade-fields{display:grid;grid-template-columns:minmax(110px,.7fr) minmax(170px,1.3fr);gap:10px;align-items:end}.audio-fades canvas{height:48px;margin-top:8px;pointer-events:none}.audio-help,#audioStatus{font-size:11px;line-height:1.45;opacity:.8;margin:7px 0}.audio-tools{display:flex;gap:8px;flex-wrap:wrap}.audio-tools kbd{font-size:10px;padding:2px 5px}.audio-editor fieldset:disabled{opacity:.45;pointer-events:none}#settings>.actions{position:sticky;bottom:-22px;z-index:2;margin:12px -22px -22px;padding:12px 22px;background:#09172cf2;border-top:1px solid #40505c}#settings button:focus-visible,.audio-editor input:focus-visible,.audio-editor select:focus-visible{outline:2px solid #80d6c4;outline-offset:3px}@media(max-width:560px){#settings{padding:16px}.audio-fades{grid-template-columns:1fr}.audio-wave-wrap canvas{height:105px}.audio-editor-heading{display:block}.audio-times{gap:8px}.audio-fade-fields{grid-template-columns:1fr 1.35fr}#settings>.actions{bottom:-16px;margin:10px -16px -16px;padding:10px 16px}}
 .audio-crossfade{margin:12px 0;padding:12px;border:1px solid #a88c50;border-radius:10px;background:#e8c6760d}.audio-crossfade[hidden]{display:none}.audio-crossfade>label{display:block;max-width:240px;color:#e8c676}.audio-crossfade .audio-help{opacity:1;color:var(--muted)}
 #settings .pad-effects{margin-top:8px;padding:10px;border-radius:8px}.pad-effects h4{margin:0 0 6px}.pad-effects-grid{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:8px;margin-bottom:6px}.pad-effects fieldset{min-width:0;margin:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px}.pad-effects legend{padding:0 4px}#settings .pad-effects label{margin:4px 0 0}#settings .pad-effects legend label{margin:0}.pad-effects select{margin-left:8px;padding:4px 8px;max-width:100%}.pad-effects input[type=range]{display:block;width:100%;margin:3px 0;accent-color:var(--accent)}#settings .pad-effects output{float:right;font:12px ui-monospace,monospace;color:var(--muted)}#settings .pad-effects [role=status]{font-size:11px;line-height:1.4;margin:6px 0 0}.pad-effects input:disabled,.pad-effects select:disabled{opacity:.45}.pad-effects :focus-visible{outline:2px solid var(--accent);outline-offset:3px}.pad-effects .pad-eq{grid-column:1/-1}#padEqCurve{display:block;width:100%;height:150px;margin:6px 0 4px;border:1px solid #40505c;border-radius:6px;background:#17212b;touch-action:none;cursor:crosshair;user-select:none}#padEqCurve[data-state=locked]{cursor:default}#padEqCurve[data-state=handle]{cursor:grab}#padEqCurve[data-state=drag]{cursor:grabbing}#settings .pad-eq-hint{margin:0 0 8px;font-size:11px;line-height:1.4;color:var(--muted)}.pad-eq-bands{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.pad-eq-band{min-width:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:#10182766}.pad-eq-band strong{display:block;font:600 11px ui-monospace,monospace;letter-spacing:.08em;color:var(--accent)}#settings .pad-eq-band label{margin:4px 0 0;font-size:12px}.pad-eq-band select{display:block;width:100%;margin:2px 0 0;padding:3px 6px}.pad-eq-tools{margin-top:6px}@media(max-width:560px){.pad-effects-grid{grid-template-columns:1fr}}@media(max-width:760px){.pad-eq-bands{grid-template-columns:1fr 1fr}}
@@ -8815,6 +8842,10 @@ body.mixer-window{margin:0;background:#252b29;color:#e1e8e4}
   panel.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
   let signature = '', strips = [];
   const collapsed = new Set();
+  // 初期表示：スマートモード、各グループは閉じた状態（「▸ 開く」）
+  const seenGroups = new Set();
+  panel.classList.add('mixer-smart'); smartButton.setAttribute('aria-pressed', 'true');
+  { const list = panel.querySelector('.mixer-track-list'); if (list) list.hidden = false; }
   const selectedTracks = new Map();
   let selectionAnchor = null;
   let applyingSelection = false;
@@ -8995,6 +9026,7 @@ body.mixer-window{margin:0;background:#252b29;color:#e1e8e4}
         tracks.id = 'mixer-children-' + sorted.indexOf(group);
         const fold = document.createElement('button'); fold.type = 'button'; fold.className = 'mixer-fold';
         fold.setAttribute('aria-controls', tracks.id);
+        if (!seenGroups.has(group.id)) { seenGroups.add(group.id); collapsed.add(group.id); }
         const updateFold = () => {
           const closed = collapsed.has(group.id); tracks.hidden = closed;
           section.classList.toggle('mixer-collapsed', closed);
@@ -13540,6 +13572,16 @@ fieldset,section.bgm-pitch{margin:0;max-width:none}.pon-fx-pop{display:none}</st
 #padDock .pad-dock-menu-button,#padPlaylist .pad-playlist-toggle,#padDockReveal{color:var(--accent,#ffd36b)!important;background:color-mix(in srgb,var(--accent,#ffd36b) 22%,var(--panel,#1b2530))!important;border:1.5px solid color-mix(in srgb,var(--accent,#ffd36b) 75%,transparent)!important;box-shadow:0 0 12px color-mix(in srgb,var(--accent,#ffd36b) 45%,transparent)!important;font-weight:700}
 #padDock .pad-dock-menu-button{font-size:18px}
 #padDock .pad-dock-menu-button:hover,#padPlaylist .pad-playlist-toggle:hover,#padDockReveal:hover,#padDock .pad-dock-menu-button[aria-expanded="true"],#padPlaylist .pad-playlist-toggle[aria-expanded="true"]{background:color-mix(in srgb,var(--accent,#ffd36b) 40%,var(--panel,#1b2530))!important;box-shadow:0 0 18px color-mix(in srgb,var(--accent,#ffd36b) 70%,transparent)!important}
+/* 独立モードのUIを強調 */
+#padDock:not([hidden]){border:2px solid color-mix(in srgb,var(--accent,#ffd36b) 80%,transparent)!important;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent,#ffd36b) 35%,transparent),0 10px 40px rgba(0,0,0,.55),0 0 28px color-mix(in srgb,var(--accent,#ffd36b) 40%,transparent)!important}
+#padDock .pad-dock-header{background:linear-gradient(90deg,color-mix(in srgb,var(--accent,#ffd36b) 30%,transparent),color-mix(in srgb,var(--accent,#ffd36b) 8%,transparent))!important;border-bottom:1px solid color-mix(in srgb,var(--accent,#ffd36b) 55%,transparent)!important}
+#padDock .pad-dock-header strong,#padDock .pad-dock-title,#padDock .pad-dock-move{color:color-mix(in srgb,var(--accent,#ffd36b) 85%,#fff)!important;font-weight:800;letter-spacing:.12em;text-shadow:0 0 8px color-mix(in srgb,var(--accent,#ffd36b) 55%,transparent)}
+#padDock .pad-dock-header button:not(.pad-dock-menu-button):not(:disabled){border-color:color-mix(in srgb,var(--accent,#ffd36b) 45%,transparent)!important}
+#padDock .pad-dock-content{background:linear-gradient(180deg,color-mix(in srgb,var(--accent,#ffd36b) 14%,transparent),color-mix(in srgb,var(--accent,#ffd36b) 4%,transparent))}
+#padDock .pad-dock-pad{border:1px solid color-mix(in srgb,var(--accent,#ffd36b) 40%,transparent)!important;background:color-mix(in srgb,var(--accent,#ffd36b) 10%,var(--panel,#13202c))!important}
+#padDock .pad-dock-pad:hover{border-color:color-mix(in srgb,var(--accent,#ffd36b) 75%,transparent)!important;box-shadow:0 0 12px color-mix(in srgb,var(--accent,#ffd36b) 35%,transparent)}
+#padDock .pad-dock-pad[aria-pressed="true"],#padDock .pad-dock-pad.active{border-color:var(--accent,#ffd36b)!important;box-shadow:0 0 16px color-mix(in srgb,var(--accent,#ffd36b) 60%,transparent)!important}
+#padPlaylist:not([hidden]){border:2px solid color-mix(in srgb,var(--accent,#ffd36b) 70%,transparent)!important;box-shadow:0 10px 36px rgba(0,0,0,.5),0 0 22px color-mix(in srgb,var(--accent,#ffd36b) 35%,transparent)!important}
 #padPlaylist .pad-playlist-toggle svg{stroke-width:2.6;filter:drop-shadow(0 0 3px color-mix(in srgb,var(--accent,#ffd36b) 80%,transparent))}
 </style>
 <script data-source="bgm-stop-fade.js">
